@@ -22,6 +22,7 @@
   var prefsEpoch = 0;
   var agentsError = false;
   var wasHidden = isHidden();
+  var scenePainted = false;
 
   var $ = function (id) { return document.getElementById(id); };
   var stage = $('stage');
@@ -152,6 +153,12 @@
     stage.classList.toggle('scene-night', scene === 'night');
     stage.classList.toggle('scene-day', scene === 'day');
     document.body.classList.toggle('theme-light', !isDark);
+    if (!scenePainted) {
+      scenePainted = true;
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(function () { stage.classList.add('is-animated'); });
+      }
+    }
   }
 
   function applyPrefs() {

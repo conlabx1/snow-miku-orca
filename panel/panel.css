@@ -47,6 +47,15 @@ html, body {
   min-height: 240px;
   overflow: hidden;
   isolation: isolate;
+  background: #0d1e26;
+}
+
+#stage.scene-night {
+  background: linear-gradient(180deg, #09151c 0%, #0d1e26 55%, #0d1e28 100%);
+}
+
+#stage.scene-day {
+  background: linear-gradient(180deg, #e2f1fb 0%, #ecf7fd 55%, #e9f6fc 100%);
 }
 
 .backdrop {
@@ -57,9 +66,25 @@ html, body {
   object-fit: cover;
   object-position: center bottom;
   opacity: 0;
-  transition: opacity 900ms ease;
+  transition: none;
   user-select: none;
   pointer-events: none;
+}
+
+#stage.is-animated .backdrop {
+  transition: opacity 900ms ease;
+}
+
+@media (max-aspect-ratio: 3/4) {
+  .backdrop {
+    top: auto;
+    height: auto;
+    max-height: 100%;
+    object-fit: contain;
+    object-position: center bottom;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 10%, #000 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 10%, #000 100%);
+  }
 }
 
 .backdrop.is-visible { opacity: 1; }
@@ -383,5 +408,5 @@ button:focus-visible {
     animation: none !important;
   }
   .flake, .glyph { top: var(--rest-y, 20%); }
-  .backdrop, #aurora-overlay, .icon-btn svg { transition: none; }
+  .backdrop, #stage.is-animated .backdrop, #aurora-overlay, .icon-btn svg { transition: none; }
 }

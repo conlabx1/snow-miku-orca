@@ -338,6 +338,28 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
   const aspect = coverInfo.width / coverInfo.height
   assert.ok(Math.abs(aspect - 1.6) <= 0.02, `Cover aspect ratio ${aspect.toFixed(3)} not 16:10`)
 
+  let totalImageBytes = iconInfo.size + coverInfo.size
+
+  assert.ok(Array.isArray(manifest.screenshots) && manifest.screenshots.length >= 2, 'Expected dark and light screenshots')
+  assert.ok(manifest.screenshots.length <= 6, 'At most 6 screenshots allowed')
+  const seenThemes = new Set()
+  for (const shot of manifest.screenshots) {
+    assert.ok(shot.alt && shot.alt.length > 5 && shot.alt.length <= 160, `Screenshot alt invalid length for ${shot.path}`)
+    assert.ok(shot.caption && shot.caption.length > 5 && shot.caption.length <= 120, `Screenshot caption invalid length for ${shot.path}`)
+    assert.ok(shot.theme === 'dark' || shot.theme === 'light', `Screenshot theme must be dark or light: ${shot.path}`)
+    seenThemes.add(shot.theme)
+    const info = parseImageByExtension(shot.path, ['.png', '.jpg', '.jpeg', '.webp'])
+    assert.ok(info.size <= 1536 * 1024, `Screenshot ${shot.path} exceeds 1536 KB (${info.size} bytes)`)
+    assert.ok(
+      info.width >= 1280 && info.width <= 2560 && info.height >= 800 && info.height <= 1600,
+      `Screenshot ${shot.path} dimensions ${info.width}x${info.height} outside 1280x800..2560x1600`
+    )
+    const shotAspect = info.width / info.height
+    assert.ok(Math.abs(shotAspect - 1.6) <= 0.02, `Screenshot ${shot.path} aspect ${shotAspect.toFixed(3)} not 16:10`)
+    totalImageBytes += info.size
+  }
+  assert.ok(seenThemes.has('dark') && seenThemes.has('light'), 'Screenshots must include both dark and light themes')
+
   const panelHtml = fs.readFileSync(path.join(ROOT, manifest.contributes.panels[0].entry), 'utf8')
   const imgSrcs = [...panelHtml.matchAll(/<img[^>]+src="\.\/([^"]+)"/g)].map((m) => path.join('panel', m[1]))
   assert.equal(imgSrcs.length, 2, 'Expected night and day panel backdrop images')
@@ -345,7 +367,10 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
     const info = parseImageByExtension(sceneFile, ['.webp', '.png', '.jpg', '.jpeg'])
     assert.ok(info.size <= 1024 * 1024, `${sceneFile} exceeds 1024 KB`)
     assert.ok(info.width >= 400 && info.height >= 500, `${sceneFile} dimensions ${info.width}x${info.height} too small`)
+    totalImageBytes += info.size
   }
+
+  assert.ok(totalImageBytes <= 8 * 1024 * 1024, `Total plugin images ${totalImageBytes} exceed 8 MB`)
 })
 
 test('icon theme maps only to existing safe SVG files', () => {
@@ -629,6 +654,8 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
   assert.ok(readme.includes('## Artwork Notice'))
   assert.ok(readme.includes('ComfyUI'))
   assert.ok(readme.includes('--approve'))
+  assert.ok(readme.includes('assets/screenshots/snow-miku-dark.png'))
+  assert.ok(readme.includes('assets/screenshots/snow-miku-light.png'))
 
   const forbiddenVendorTerms = [
     new RegExp('Anthro' + 'pic', 'i'),

@@ -20,6 +20,20 @@
     "path": "assets/cover.jpg",
     "alt": "2019 Snow Princess Miku with her crystal staff and a baby orca at a laptop under a winter night aurora"
   },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/snow-miku-dark.png",
+      "alt": "Snow Miku Dark theme, terminal palette, frosted file icons, and winter night stage panel in Orca",
+      "caption": "Snow Miku Dark with winter night aurora stage panel",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshots/snow-miku-light.png",
+      "alt": "Snow Miku Light theme, terminal palette, frosted file icons, and winter day stage panel in Orca",
+      "caption": "Snow Miku Light with glacial daylight stage panel",
+      "theme": "light"
+    }
+  ],
   "contributes": {
     "themes": [
       {

@@ -20,6 +20,16 @@ orca plugin dev watch . --json
 
 Because the `snow-miku-stage` panel runs under `sandboxed-ui`, enabling or dev-loading the plugin returns `approval_required` (exit code 3) until you review its requested capabilities (`agent:read`, `workspace:read`, `storage:own`) and approve explicitly via Settings or the `--approve <fingerprint>` command printed by Orca.
 
+## Screenshots
+
+Dark (`snow-miku-dark` app and terminal themes with night stage panel):
+
+![Snow Miku Dark theme and stage panel](assets/screenshots/snow-miku-dark.png)
+
+Light (`snow-miku-light` app and terminal themes with day stage panel):
+
+![Snow Miku Light theme and stage panel](assets/screenshots/snow-miku-light.png)
+
 ## Included Contributions
 
 ### App Themes (4)
