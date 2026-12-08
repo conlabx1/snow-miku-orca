@@ -163,7 +163,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.3.1')
+  assert.equal(manifest.version, '0.3.2')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
     ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed']
@@ -382,8 +382,8 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
 
   const scenes = {
     panel: [
-      ['backdrop-night', 'sidebar-night.webp', 720, 1280],
-      ['backdrop-day', 'sidebar-day.webp', 720, 1280]
+      ['backdrop-night', 'sidebar-night.webp', 640, 1280],
+      ['backdrop-day', 'sidebar-day.webp', 640, 1280]
     ],
     editor: [
       ['backdrop-night-wide', 'main-night-wide.webp', 1600, 1000],
@@ -398,7 +398,7 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
       const tag = images.find((image) => image.includes(`id="${id}"`))
       assert.ok(tag && tag.includes(`src="./assets/${file}"`), `Incorrect source for ${id}`)
       assert.match(tag, /\balt="[^"]+"/, `Missing illustration description on ${id}`)
-      checkImage(path.join(dir, 'assets', file), width, height, 350_000)
+      checkImage(path.join(dir, 'assets', file), width, height, dir === 'panel' ? 250_000 : 350_000)
     }
   }
   for (const mode of ['day', 'night']) {
@@ -413,22 +413,56 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
   assert.ok(totalImageBytes <= 8 * 1024 * 1024, `Total plugin images ${totalImageBytes} exceed 8 MB`)
 })
 
-test('sidebar contains the portrait and feathers the exposed edges on each side of 9/16', () => {
+test('sidebar contains the portrait and feathers the exposed edges on each side of 1/2', () => {
   const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
   const base = css.match(/^\.backdrop\s*\{([^}]+)\}/m)
-  const narrow = css.match(/@media\s*\(max-aspect-ratio:\s*9\s*\/\s*16\)\s*\{\s*\.backdrop\s*\{([^}]+)\}/)
+  const narrow = css.match(/@media\s*\(\s*max-aspect-ratio\s*:\s*1\s*\/\s*2\s*\)\s*\{\s*\.backdrop\s*\{([^}]+)\}/)
   assert.ok(base && narrow, 'Expected base and narrow sidebar backdrop rules')
   const layouts = [
     [base[1], 'height: 100%', 'to right, transparent 0%, #000 12%, #000 88%, transparent 100%'],
-    [narrow[1], 'width: 100%', 'to bottom, transparent 0%, rgba(0, 0, 0, 0.35) 10%, rgba(0, 0, 0, 0.85) 20%, #000 28%, #000 100%']
+    [narrow[1], 'width: 100%', 'to bottom, transparent 0%, transparent 10%, rgba(0, 0, 0, 0.45) 20%, #000 32%, #000 100%']
   ]
+  const normalize = value => value.trim().replace(/\s+/g, ' ').replace(/\s*([:,])\s*/g, '$1')
   for (const [rule, size, feather] of layouts) {
-    const declarations = rule.split(';').map(line => line.trim().replace(/\s+/g, ' '))
-    assert.ok(declarations.includes(size), size)
-    assert.ok(declarations.includes('object-fit: contain'), 'Expected the entire portrait to fit')
+    const declarations = rule.split(';').map(normalize)
+    assert.ok(declarations.includes(normalize(size)), size)
+    assert.ok(declarations.includes('object-fit:contain'), 'Expected the entire portrait to fit')
+    assert.ok(declarations.includes('object-position:center bottom'), 'Expected Miku to remain at the base of the panel')
     for (const property of ['mask-image', '-webkit-mask-image']) {
-      assert.ok(declarations.includes(`${property}: linear-gradient(${feather})`), `Expected ${property} with ${feather}`)
+      assert.ok(declarations.includes(normalize(`${property}: linear-gradient(${feather})`)), `Expected ${property} with ${feather}`)
     }
+  }
+})
+
+test('sidebar places a self-contained celestial sky beneath the portrait and selects it by scene', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'panel/index.html'), 'utf8')
+  const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
+  const stage = html.match(/<main\b[^>]*\bid="stage"[^>]*>([\s\S]*?)<\/main>/)?.[1]
+  const sky = stage?.match(/<svg\b[^>]*\bid="celestial-backdrop"[^>]*>[\s\S]*?<\/svg>/)
+  assert.ok(sky, 'Expected an inline celestial backdrop inside the stage')
+  assert.match(stage.slice(sky.index + sky[0].length), /^\s*<img\b[^>]*\bid="backdrop-night"/)
+  assert.match(sky[0], /^<svg\b[^>]*\bviewBox="0 0 360 720"/)
+  assert.match(sky[0], /^<svg\b[^>]*\bpreserveAspectRatio="xMidYMin slice"/)
+  assert.match(sky[0], /^<svg\b[^>]*\baria-hidden="true"/)
+  assert.doesNotMatch(sky[0], /<script\b/i)
+  const ids = new Set(Array.from(sky[0].matchAll(/\bid="([^"]+)"/g), match => '#' + match[1]))
+  for (const [, href, url] of sky[0].matchAll(/\bhref="([^"]*)"|url\(([^)]*)\)/g)) {
+    assert.ok(ids.has(href ?? url), `Unresolved celestial reference: ${href ?? url}`)
+  }
+
+  const opacityRules = new Map()
+  for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const opacity = body.match(/(?:^|;)\s*opacity\s*:\s*([01])\s*(?:;|$)/)
+    if (!opacity) continue
+    for (const selector of selectors.split(',')) {
+      opacityRules.set(selector.trim().replace(/\s+/g, ' '), opacity[1])
+    }
+  }
+  for (const mode of ['night', 'day']) {
+    const group = 'celestial-' + mode
+    assert.match(sky[0], new RegExp(`<g\\b[^>]*\\bclass="[^"]*\\b${group}\\b`))
+    assert.equal(opacityRules.get(`.${group}`), '0', `Expected ${group} to be hidden by default`)
+    assert.equal(opacityRules.get(`#stage.scene-${mode} .${group}`), '1', `Expected ${group} to be visible in its scene`)
   }
 })
 

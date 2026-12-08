@@ -11,7 +11,7 @@
   --seg-on-bg: #39c5bb;
   --seg-on-fg: #062421;
   --ring-fallback: #39c5bb;
-  --aurora-opacity: 0.55;
+  --aurora-opacity: 0.72;
   --aurora-speed: 22s;
   --aurora-hue: 0deg;
   --shimmer: rgba(57, 197, 187, 0.18);
@@ -53,21 +53,56 @@ html, body {
   background-image: linear-gradient(180deg, var(--zenith) 50%, var(--horizon) 66%, var(--snowfield) 75%, var(--foreground-snow) 100%);
   background-position: center bottom;
   background-repeat: no-repeat;
-  background-size: 100% min(100%, calc(100vw * 16 / 9));
+  background-size: 100% min(100%, calc(100vw * 2));
 }
 
 #stage.scene-night {
-  --zenith: #0e1e3a;
+  --zenith: #0e203b;
   --horizon: #5f8ab7;
   --snowfield: #c4daec;
   --foreground-snow: #d5e5f3;
 }
 
 #stage.scene-day {
-  --zenith: #def0f9;
+  --zenith: #ddf0f9;
   --horizon: #dcedf6;
   --snowfield: #dcebf4;
   --foreground-snow: #e9eff5;
+}
+
+#celestial-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+}
+
+.celestial-night, .celestial-day { opacity: 0; }
+
+#stage.scene-night .celestial-night,
+#stage.scene-day .celestial-day { opacity: 1; }
+
+#stage.scene-night .celestial-night .celestial-twinkle,
+#stage.scene-day .celestial-day .celestial-twinkle {
+  animation: celestial-twinkle 5.5s ease-in-out infinite alternate;
+}
+
+#stage.scene-night .celestial-night .celestial-halo,
+#stage.scene-day .celestial-day .celestial-halo {
+  animation: celestial-halo 11s ease-in-out infinite alternate;
+}
+
+@keyframes celestial-twinkle {
+  from { opacity: 0.62; }
+  to { opacity: 1; }
+}
+
+@keyframes celestial-halo {
+  from { opacity: 0.78; }
+  to { opacity: 1; }
 }
 
 .backdrop {
@@ -90,11 +125,13 @@ html, body {
   mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%);
 }
 
-#stage.is-animated .backdrop {
+#stage.is-animated .backdrop,
+#stage.is-animated .celestial-night,
+#stage.is-animated .celestial-day {
   transition: opacity 900ms ease;
 }
 
-@media (max-aspect-ratio: 9/16) {
+@media (max-aspect-ratio: 1/2) {
   .backdrop {
     left: 0;
     right: 0;
@@ -104,8 +141,8 @@ html, body {
     max-height: 100%;
     object-fit: contain;
     object-position: center bottom;
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.35) 10%, rgba(0, 0, 0, 0.85) 20%, #000 28%, #000 100%);
-    mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.35) 10%, rgba(0, 0, 0, 0.85) 20%, #000 28%, #000 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, transparent 10%, rgba(0, 0, 0, 0.45) 20%, #000 32%, #000 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, transparent 10%, rgba(0, 0, 0, 0.45) 20%, #000 32%, #000 100%);
   }
 }
 
@@ -116,7 +153,7 @@ html, body {
   left: 0;
   top: 0;
   width: 100%;
-  height: 38%;
+  height: 64%;
   pointer-events: none;
   mix-blend-mode: screen;
   opacity: var(--aurora-opacity);
@@ -124,7 +161,7 @@ html, body {
   transition: opacity 1.2s ease, filter 1.2s ease;
 }
 
-#stage.scene-day #aurora-overlay { opacity: calc(var(--aurora-opacity) * 0.45); }
+#stage.scene-day #aurora-overlay { opacity: calc(var(--aurora-opacity) * 0.35); }
 
 .ribbon {
   transform-box: fill-box;
@@ -136,6 +173,11 @@ html, body {
 .ribbon-b {
   animation-duration: calc(var(--aurora-speed) * 1.35);
   animation-direction: alternate-reverse;
+}
+
+.ribbon-c {
+  animation-duration: calc(var(--aurora-speed) * 1.6);
+  animation-delay: -7s;
 }
 
 @keyframes aurora-drift {
@@ -160,27 +202,27 @@ html, body {
 }
 
 #stage.mood-working {
-  --aurora-opacity: 0.85;
+  --aurora-opacity: 0.92;
   --aurora-speed: 10s;
   --shimmer: rgba(122, 111, 208, 0.22);
 }
 
 #stage.mood-waiting {
-  --aurora-opacity: 0.7;
+  --aurora-opacity: 0.78;
   --aurora-speed: 16s;
   --aurora-hue: -150deg;
   --shimmer: rgba(242, 180, 90, 0.26);
 }
 
 #stage.mood-done {
-  --aurora-opacity: 0.6;
+  --aurora-opacity: 0.68;
   --aurora-speed: 26s;
   --aurora-hue: 12deg;
   --shimmer: rgba(143, 211, 244, 0.2);
 }
 
 #stage.mood-idle {
-  --aurora-opacity: 0.45;
+  --aurora-opacity: 0.6;
   --aurora-speed: 32s;
   --shimmer: rgba(57, 197, 187, 0.1);
 }
@@ -480,9 +522,10 @@ button:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .flake, .glyph, .ribbon, #stage::after {
+  .flake, .glyph, .ribbon, .celestial-twinkle, .celestial-halo, #stage::after {
     animation: none !important;
   }
   .flake, .glyph { top: var(--rest-y, 20%); }
-  .backdrop, #stage.is-animated .backdrop, #aurora-overlay, .icon-btn svg { transition: none; }
+  #stage.is-animated .backdrop, #stage.is-animated .celestial-night,
+  #stage.is-animated .celestial-day, #aurora-overlay, .icon-btn svg { transition: none; }
 }
