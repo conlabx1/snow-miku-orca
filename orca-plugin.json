@@ -1,0 +1,101 @@
+{
+  "manifestVersion": 2,
+  "execution": "sandboxed-ui",
+  "id": "snow-miku",
+  "name": "Snow Miku",
+  "version": "0.1.0",
+  "description": "Snow Miku winter glacier themes, terminal palettes, frosted file icons, and a live ambient stage panel for Orca.",
+  "license": "MIT",
+  "author": {
+    "name": "conlabx1",
+    "url": "https://github.com/conlabx1"
+  },
+  "repository": "https://github.com/conlabx1/snow-miku-orca",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "pluginApi": 1,
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.jpg",
+    "alt": "2019 Snow Princess Miku with her crystal staff and a baby orca at a laptop under a winter night aurora"
+  },
+  "contributes": {
+    "themes": [
+      {
+        "id": "snow-miku-dark",
+        "title": "Snow Miku Dark",
+        "path": "themes/snow-miku-dark.json"
+      },
+      {
+        "id": "snow-miku-light",
+        "title": "Snow Miku Light",
+        "path": "themes/snow-miku-light.json"
+      },
+      {
+        "id": "snow-miku-aurora",
+        "title": "Snow Miku Aurora",
+        "path": "themes/snow-miku-aurora.json"
+      },
+      {
+        "id": "snow-miku-high-contrast",
+        "title": "Snow Miku High Contrast",
+        "path": "themes/snow-miku-high-contrast.json"
+      }
+    ],
+    "terminalThemes": [
+      {
+        "id": "snow-miku-dark",
+        "title": "Snow Miku Dark",
+        "path": "terminal/snow-miku-dark.json"
+      },
+      {
+        "id": "snow-miku-light",
+        "title": "Snow Miku Light",
+        "path": "terminal/snow-miku-light.json"
+      },
+      {
+        "id": "snow-miku-aurora",
+        "title": "Snow Miku Aurora",
+        "path": "terminal/snow-miku-aurora.json"
+      },
+      {
+        "id": "snow-miku-high-contrast",
+        "title": "Snow Miku High Contrast",
+        "path": "terminal/snow-miku-high-contrast.json"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "snow-miku-icons",
+        "title": "Snow Miku Icons",
+        "path": "icons/theme.json"
+      }
+    ],
+    "panels": [
+      {
+        "id": "snow-miku-stage",
+        "title": "Snow Miku",
+        "ui": "html",
+        "entry": "panel/index.html",
+        "whenHidden": "keep",
+        "icon": {
+          "path": "M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5M4.5 9.5L7 12l-2.5 2.5M19.5 9.5L17 12l2.5 2.5",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        }
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}

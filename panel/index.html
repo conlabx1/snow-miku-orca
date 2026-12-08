@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Snow Miku Stage</title>
+  <link rel="stylesheet" href="./panel.css">
+  <script src="./panel.js" defer></script>
+</head>
+<body>
+  <main id="stage" class="mood-idle scene-night" aria-label="Snow Miku stage">
+    <img id="backdrop-night" class="backdrop is-visible" src="./assets/scene-night.webp" alt="Snow Princess Miku and a baby orca with a laptop under a winter aurora night sky" aria-hidden="false" decoding="async">
+    <img id="backdrop-day" class="backdrop" src="./assets/scene-day.webp" alt="Snow Princess Miku and a baby orca with a laptop on a bright winter day" aria-hidden="true" decoding="async">
+
+    <svg id="aurora-overlay" viewBox="0 0 400 240" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="aurora-a" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#39c5bb" stop-opacity="0"/>
+          <stop offset="0.35" stop-color="#39c5bb" stop-opacity="0.85"/>
+          <stop offset="0.7" stop-color="#7a6fd0" stop-opacity="0.7"/>
+          <stop offset="1" stop-color="#7a6fd0" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="aurora-b" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#8fd3f4" stop-opacity="0"/>
+          <stop offset="0.4" stop-color="#8fd3f4" stop-opacity="0.7"/>
+          <stop offset="0.8" stop-color="#39c5bb" stop-opacity="0.6"/>
+          <stop offset="1" stop-color="#39c5bb" stop-opacity="0"/>
+        </linearGradient>
+        <filter id="aurora-blur" x="-10%" y="-50%" width="120%" height="200%">
+          <feGaussianBlur stdDeviation="9"/>
+        </filter>
+      </defs>
+      <g filter="url(#aurora-blur)">
+        <path class="ribbon ribbon-a" d="M-40 120 C 60 40, 160 170, 240 90 S 400 60, 460 110 L 460 150 C 380 110, 300 150, 240 130 S 60 110, -40 160 Z" fill="url(#aurora-a)"/>
+        <path class="ribbon ribbon-b" d="M-40 70 C 80 120, 180 20, 280 70 S 420 40, 460 80 L 460 105 C 400 75, 320 110, 270 95 S 80 140, -40 100 Z" fill="url(#aurora-b)"/>
+      </g>
+    </svg>
+
+    <div id="snow-layer" aria-hidden="true"></div>
+
+    <section id="hud" aria-label="Workspace status">
+      <header class="hud-row">
+        <svg class="hud-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07"/>
+        </svg>
+        <span id="workspace-name" class="hud-name" title="Workspace">Snow Miku</span>
+        <span id="workspace-branch" class="pill pill-branch" hidden></span>
+        <span id="mood-badge" class="pill pill-mood" data-mood="idle" role="status" aria-live="polite">Idle</span>
+        <button id="hud-collapse" class="icon-btn" type="button" aria-expanded="true" aria-controls="hud-body" aria-label="Collapse agents and controls">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+        </button>
+      </header>
+      <div id="hud-body">
+        <ul id="agent-list" aria-label="Agents"></ul>
+        <div id="controls" role="group" aria-label="Stage controls">
+          <button id="snow-toggle" class="chip" type="button" aria-pressed="true">Snow On</button>
+          <div class="segmented" role="group" aria-label="Snow intensity">
+            <button class="seg" type="button" data-intensity="light" aria-pressed="false">Light</button>
+            <button class="seg" type="button" data-intensity="normal" aria-pressed="true">Normal</button>
+            <button class="seg" type="button" data-intensity="heavy" aria-pressed="false">Heavy</button>
+          </div>
+          <div class="segmented" role="group" aria-label="Backdrop">
+            <button class="seg" type="button" data-backdrop="auto" aria-pressed="true">Auto</button>
+            <button class="seg" type="button" data-backdrop="night" aria-pressed="false">Night</button>
+            <button class="seg" type="button" data-backdrop="day" aria-pressed="false">Day</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
