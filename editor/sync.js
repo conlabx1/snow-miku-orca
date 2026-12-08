@@ -28,7 +28,7 @@ export function normalizeStageDoc(doc) {
     scene: ['auto', 'night', 'day'].includes(source.scene) ? source.scene : defaults.scene,
     snowEnabled: typeof source.snowEnabled === 'boolean' ? source.snowEnabled : defaults.snowEnabled,
     snowIntensity: ['light', 'normal', 'heavy'].includes(source.snowIntensity) ? source.snowIntensity : defaults.snowIntensity,
-    rosterScope: ['all', 'here'].includes(source.rosterScope) ? source.rosterScope : defaults.rosterScope,
+    rosterScope: ['all', 'here', 'workers'].includes(source.rosterScope) ? source.rosterScope : defaults.rosterScope,
     hudCollapsed: typeof source.hudCollapsed === 'boolean' ? source.hudCollapsed : defaults.hudCollapsed,
     note: typeof source.note === 'string' ? limitText(source.note, 240) : defaults.note
   }

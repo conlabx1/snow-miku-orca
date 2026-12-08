@@ -20,6 +20,13 @@ export function mountPanel(window, document) {
     setPrefs: patch => prefs.change(patch)
   })
   const prefs = connectStoredPrefs(window.orca?.storage, 'snow-miku-stage-prefs', decodePrefs, encodePrefs, stage.replace)
+  function onPageHide(event) {
+    if (event.persisted) return
+    window.removeEventListener?.('pagehide', onPageHide)
+    prefs.dispose()
+    stage.dispose()
+  }
+  window.addEventListener('pagehide', onPageHide)
 }
 
 if (typeof window !== 'undefined') mountPanel(window, document)

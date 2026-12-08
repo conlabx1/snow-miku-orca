@@ -2,6 +2,14 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.0
+
+1. The trusted worker polls for local delegated processes every 3 seconds while any are active and backs off to 10 seconds when idle. Visible frames update elapsed minutes locally every 30 seconds. A minute change alone no longer triggers a roster read across workspaces.
+2. Both frames release subscriptions, listeners, timers and pending animation frames through `dispose()` on unload. The roster reuses rows by ID to preserve scroll and keyboard focus. The fallback roster bounds queued events and prunes completed remote entries.
+3. Gradient halos and ribbons replace SVG `feGaussianBlur` passes, Day snowflakes use a radial gradient in place of `drop-shadow`, and backdrop images use `decoding="async"`. The HUD glows amber while waiting, a shimmer marks the transition from Working to Done, and subtle cursor parallax moves the sky and snow.
+4. The `All | Here | Workers` control filters the roster. Select an Orca agent to focus its terminal or open its workspace. Expand a delegated worker to see its PID, model, mode, source and short folder label when available. Write and readonly modes have distinct colors, and an Open workspace button appears for linked workers.
+5. The `snow-miku-status` Status Bar item shows roster activity. Four Settings options control waiting and completion notifications, minimum completion duration, Status Bar visibility and cursor parallax. Four Command Palette commands are available without global shortcuts. Click the title of an editable `.snowmiku` file to rename its stage inline.
+
 ## Changes in v0.3.6
 
 [LICENSE](./LICENSE) now limits MIT coverage to source code. [LICENSE-ASSETS.md](./LICENSE-ASSETS.md) documents the non-commercial use of the character artwork under the Piapro Character License (PCL).
@@ -18,7 +26,8 @@ On macOS, delegated worker scans clear any non-UTF-8 `LC_ALL` override and set `
 
 1. In the Orca desktop app, choose `New File -> Snow Miku Stage`, or open an existing `.snowmiku` file. The `snow-miku-main-stage` custom editor opens in the central workspace. Browser clients and desktop clients with isolated frames disabled open the JSON in Source.
 2. Split the stage tab beside Chat to keep the live agent roster in view. The wide night scene shows Snow Princess Miku and a baby orca at a laptop under the moon. A narrow split switches to a night portrait. Day mode shows the pair in glacial daylight.
-3. Use the frosted card to select a scene, adjust snowfall, choose the roster scope or add a stage note. These choices and the collapsed state belong to the open file. Save it to keep the settings. The note is disabled on read-only files.
+3. Select All, Here or Workers on the frosted card. Click an Orca agent to focus it, or expand a delegated worker to see details and open its workspace. The Status Bar and desktop notifications can track activity while another tab has focus.
+4. Click the stage title or focus it and press Enter or Space to edit it. Enter or leaving the field commits the title, and Escape cancels. The title, note, scene, snowfall, roster scope and collapsed state are saved in the open file. Read-only files disable these edits. Plugin Settings and Command Palette actions are described with the sidebar below.
 
 ## Installation
 
@@ -36,7 +45,7 @@ orca plugin check . --json
 orca plugin dev watch . --json
 ```
 
-A trusted worker (`worker/index.ts`) collects the roster for both the sidebar and the Main Stage. The plugin requests `agent:read`, `workspace:read`, and `storage:own`. Orca's document session handles edits to the open stage file. If Orca returns `approval_required` (exit code 3) when enabling or loading the plugin, review its capabilities in Settings or use the `--approve <fingerprint>` command printed by Orca.
+A trusted worker (`worker/index.ts`) collects the roster for both the sidebar and the Main Stage. The plugin requests `agent:read`, `workspace:read`, `workspace:write`, `notifications:show`, `storage:own`, and `settings:own`. Orca's document session handles edits to the open stage file. If Orca returns `approval_required` (exit code 3) when enabling or loading the plugin, review its capabilities in Settings or use the `--approve <fingerprint>` command printed by Orca.
 
 ## Screenshots
 
@@ -79,15 +88,19 @@ Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network reque
 - Two 640x1280 (1:2) solo portraits show Snow Princess Miku from crown to boots. In a tall sidebar, the portrait blends into the upper sky below the roster. In a wider panel, the side edges blend into the sky and snow.
 - The inline SVG `#celestial-backdrop` fills the upper sky with a frosted moon halo and stars at night, or sunbeams and cirrus clouds by day. Three aurora ribbons cascade toward Miku's crown. `Auto` follows the Orca theme, and `Night` or `Day` selects a scene manually.
 - Snowfall includes frost crystals and mint musical notes (`♪` / `♫`). Choose `Light`, `Normal` or `Heavy`, or turn snow off.
-- Dispatched Orca workers show a `worker` label and their task title. Local CLI workers show a `delegated` label, elapsed time, and a read or write mode when available. Remote rows include a workspace or folder name.
-- On macOS and Linux, the trusted worker checks the local process list every three seconds for `run-worker.sh`, `codex exec`, `claude -p`, and `agy -p`. A wrapper and its CLI subprocess appear as one row. Only roster metadata reaches the frames. Windows shows the Orca roster without local process detection.
+- Dispatched Orca workers show a `worker` label and their task title. Click an agent row or activate it with Enter or Space to focus its terminal or workspace. Delegated rows expand to show available process details and a workspace button. Amber marks write access and ice blue marks readonly access.
+- On macOS and Linux, the trusted worker checks the local process list for `run-worker.sh`, `codex exec`, `claude -p`, and `agy -p`, using the active and idle intervals above. A wrapper and its CLI subprocess appear as one row. Only roster metadata reaches the frames. Windows shows the Orca roster without local process detection.
 - Rows are sorted by urgency (`working`, then `waiting` or `blocked`, then `done`), with current workspace rows and workers first
-- `All` includes Orca agents from up to 16 prioritized workspaces and all detected local CLI workers. `Here` shows the current workspace, including CLI workers with no reported working directory.
+- `All` includes Orca agents from up to 16 prioritized workspaces and all detected local CLI workers. `Here` shows the current workspace, including CLI workers with no reported working directory. `Workers` includes dispatched and delegated workers across workspaces.
 - Both headers show active and total rows for the selected scope, which also determines the stage mood (`Idle`, `Working`, `Waiting`, or `Done`). The worker badge (`#worker-badge`) shows how many workers are active, for example `3W`. Hover to see how many are delegated. The badge disappears when there are no active workers.
 - The worker answers `roster.snapshot` and pushes debounced `roster.updated` snapshots on `workspace.created`, `workspace.removed`, `workspace.changed`, and `agent.status.changed`. It reads at most 16 workspaces with up to 4 concurrent `agents.list` calls and keeps partial results when one read fails.
 - When the worker bridge is unavailable, the panel falls back to `workspace.readContext`, `agents.list`, and live `agent.status.changed` events
 - Pauses animations and pending refresh timers on `visibilitychange` when `document.visibilityState === "hidden"` and respects `prefers-reduced-motion`
 - Persists panel preferences in `orca.storage` under `snow-miku-stage-prefs`
+
+The Status Bar item shows roster activity. Click it to focus a waiting agent or toggle the sidebar. Desktop notifications report new waiting or blocked states and completions that meet the configured minimum duration (30 seconds by default).
+
+In Settings, Snow Miku exposes Desktop Notifications, Completion Notification Threshold (seconds), Show Status Bar Item and Subtle Cursor Parallax. In the Command Palette, search for Snow Miku to find Focus Waiting Agent, Focus Waiting Agent or Toggle Sidebar, Toggle Snow and Cycle Scene. The last two update sidebar preferences. The commands have no global shortcuts. To change a Main Stage title, click the heading in its editable file.
 
 ## Testing
 

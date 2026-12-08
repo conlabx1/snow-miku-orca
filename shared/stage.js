@@ -4,6 +4,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   var STATUS_SET = ['working', 'waiting', 'blocked', 'done'];
   var STATUS_RANK = { working: 0, waiting: 1, blocked: 1, done: 2 };
   var GLYPHS = ['❄', '❅', '♪', '♫'];
+  const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
 
   var orca = window.orca || null;
   var prefs = initial;
@@ -14,10 +15,27 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   var usingWorker = false;
   var builtSnowKey = null;
   var syncTimer = 0;
+  let disposed = false;
+  const cleanups = [];
+  const rowNodes = new Map();
+  const expandedDelegated = new Set();
+  let emptyRow;
+  let elapsedTimer = null;
+  let celebrateTimer = null;
+  let lastMood = 'idle';
+  let lastScope = prefs.rosterScope;
+  let sceneFrame = null;
+  let rafId = null;
+  let parallaxEnabled = true;
+  let settingsVersion = 0;
+  let pointerX = 0;
+  let pointerY = 0;
+  const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   var pendingRefresh = false;
   var contextEpoch = 0;
   // Identity marks the latest read. Replay events received since that read began.
   let pendingRoster = null;
+  let replayingRoster = false;
   var expectedWsId = '';
   var agentsError = false;
   var wasHidden = isHidden();
@@ -57,8 +75,25 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     }
   }
 
+  function listen(target, event, handler, cleanup = cleanups) {
+    if (typeof target?.addEventListener !== 'function') return;
+    const listener = payload => { if (!disposed) handler(payload); };
+    target.addEventListener(event, listener);
+    cleanup.push(() => target.removeEventListener?.(event, listener));
+  }
+
+  function subscribe(register, handler) {
+    try {
+      const subscription = register(payload => { if (!disposed) handler(payload); });
+      if (typeof subscription === 'function') cleanups.push(subscription);
+      else if (subscription) cleanups.push(() => subscription.dispose?.());
+    } catch {
+      // Older frames may not expose this service.
+    }
+  }
+
   function on(event, handler) {
-    if (orca && typeof orca.on === 'function') safe(function () { return orca.on(event, handler); });
+    subscribe(callback => orca?.on?.(event, callback), handler);
   }
 
   function hostHas(method) {
@@ -133,7 +168,10 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     if (!scenePainted) {
       scenePainted = true;
       if (typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(function () { stage.classList.add('is-animated'); });
+        sceneFrame = window.requestAnimationFrame(function () {
+          sceneFrame = null;
+          if (!disposed) stage.classList.add('is-animated');
+        });
       }
     }
   }
@@ -205,6 +243,19 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     return '';
   }
 
+  function shortFolderLabel(value) {
+    const parts = str(value).split(/[\\/]/);
+    if (parts.length > 2 || parts.some(part => !part || part === '.' || part === '..' || part.includes(':'))) return '';
+    if (/^(?:users|home|~)$/i.test(parts[0]) || /\.(?:md|txt|prompt|jsonl?)$/i.test(parts.at(-1))) return '';
+    return parts.join('/');
+  }
+
+  function modelLabel(model) {
+    // A model argument can be a local file. Only names and registry identifiers belong in the HUD.
+    if (!model.includes('/') && !model.includes('\\')) return model;
+    return /^[\w-][\w.-]*\/[\w-][\w.:-]*$/.test(model) ? model : '';
+  }
+
   function toRow(a, id) {
     var status = normStatus(a);
     if (!status) return null;
@@ -217,10 +268,17 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       taskTitle: taskTitle,
       isWorker: a.isWorker === true || isDelegated || !!taskTitle,
       isDelegated: isDelegated,
+      terminalId: str(a.terminalId),
+      workspaceId: str(a.workspaceId) || (a.isCurrentWorkspace !== false ? workspaceIdOf(context) : ''),
+      pid: a.pid,
+      workerModel: str(a.workerModel),
+      workerSource: str(a.workerSource),
+      shortPath: shortFolderLabel(a.shortPath),
       workerMode: str(a.workerMode),
       isCurrentWorkspace: a.isCurrentWorkspace !== false,
       workspaceName: str(a.workspaceName),
-      stateStartedAt: finite(a.stateStartedAt) ? a.stateStartedAt : finite(a.receivedAt) ? a.receivedAt : 0
+      stateStartedAt: finite(a.stateStartedAt) ? a.stateStartedAt : 0,
+      sortTime: finite(a.stateStartedAt) ? a.stateStartedAt : finite(a.receivedAt) ? a.receivedAt : 0
     };
   }
 
@@ -228,7 +286,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     return STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
       Number(b.isCurrentWorkspace) - Number(a.isCurrentWorkspace) ||
       Number(b.isWorker) - Number(a.isWorker) ||
-      b.stateStartedAt - a.stateStartedAt ||
+      b.sortTime - a.sortTime ||
       compareText(a.name, b.name) ||
       compareText(a.id, b.id);
   }
@@ -243,7 +301,9 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
         if (!row.isCurrentWorkspace && row.status !== 'done') remoteActive += 1;
       }
     });
-    var rows = prefs.rosterScope === 'here' ? all.filter(function (r) { return r.isCurrentWorkspace; }) : all;
+    let rows = all;
+    if (prefs.rosterScope === 'here') rows = all.filter(r => r.isCurrentWorkspace);
+    if (prefs.rosterScope === 'workers') rows = all.filter(r => r.isWorker);
     rows.sort(compareRows);
     return { total: all.length, remoteActive: remoteActive, rows: rows };
   }
@@ -257,59 +317,216 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     return 'idle';
   }
 
-  function pill(className, text) {
-    var el = document.createElement('span');
-    el.className = 'pill ' + className;
-    el.textContent = text;
-    el.title = text;
-    return el;
+  function element(tag, className) {
+    const node = document.createElement(tag);
+    node.className = className;
+    return node;
   }
 
-  function renderRow(r) {
-    var li = document.createElement('li');
-    li.className = 'agent-row' + (r.isWorker ? ' is-worker' : '') +
-      (r.isDelegated ? ' is-delegated' : '') + (r.isCurrentWorkspace ? '' : ' is-remote');
-    var main = document.createElement('div');
-    main.className = 'agent-main';
-    var name = document.createElement('span');
-    name.className = 'agent-name';
-    name.textContent = r.name;
-    name.title = r.name;
-    main.appendChild(name);
-    if (r.isDelegated) main.appendChild(pill('pill-worker pill-delegated', 'delegated'));
-    else if (r.isWorker) main.appendChild(pill('pill-worker', 'worker'));
-    if (!r.isCurrentWorkspace && r.workspaceName) main.appendChild(pill('pill-ws', r.workspaceName));
-    main.appendChild(pill('status-' + r.status, r.status));
-    li.appendChild(main);
-    if (r.taskTitle) {
-      var task = document.createElement('div');
-      task.className = 'agent-task';
-      task.textContent = r.taskTitle;
-      task.title = r.taskTitle;
-      li.appendChild(task);
+  function label(node, text) {
+    if (node.textContent !== text) {
+      node.textContent = text;
+      node.title = text;
     }
-    return li;
+  }
+
+  function reconcileChildren(parent, nodes) {
+    if (nodes.length === parent.children.length && nodes.every((node, i) => node === parent.children[i])) return;
+    const wanted = new Set(nodes);
+    for (const child of Array.from(parent.children)) {
+      if (!wanted.has(child)) parent.removeChild(child);
+    }
+    for (const [i, node] of nodes.entries()) {
+      if (parent.children[i] === node) continue;
+      if (typeof parent.insertBefore === 'function') {
+        parent.insertBefore(node, parent.children[i] || null);
+      } else {
+        // An append-only host can retain the ordered prefix.
+        for (const remaining of nodes.slice(i)) {
+          if (Array.from(parent.children).includes(remaining)) parent.removeChild(remaining);
+          parent.appendChild(remaining);
+        }
+        break;
+      }
+    }
+  }
+
+  function createRow(r) {
+    const rec = {
+      row: r, li: element('li', 'agent-row'), main: element('div', 'agent-main'),
+      name: element('span', 'agent-name'), status: element('span', 'pill'), cleanup: []
+    };
+    const activate = () => {
+      if (disposed) return;
+      const row = rec.row;
+      if (row.isDelegated) {
+        if (expandedDelegated.has(row.id)) expandedDelegated.delete(row.id);
+        else expandedDelegated.add(row.id);
+        updateRow(rec, row, Date.now());
+      } else if (hasWorkerBridge() && (row.terminalId || row.workspaceId)) {
+        safe(() => orca.plugin.request('roster.focus', {
+          terminalId: row.terminalId || undefined, workspaceId: row.workspaceId || undefined
+        }));
+      }
+    };
+    listen(rec.li, 'click', activate, rec.cleanup);
+    listen(rec.li, 'keydown', event => {
+      if (event.target && event.target !== rec.li) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault?.();
+        activate();
+      }
+    }, rec.cleanup);
+    return rec;
+  }
+
+  function clearDetail(rec) {
+    if (!rec.detail) return;
+    for (const cleanup of rec.detail.cleanup) cleanup();
+    rec.detail = null;
+  }
+
+  function updateDetail(rec, r) {
+    if (!rec.detail) rec.detail = { el: element('div', 'agent-detail'), chips: [], cleanup: [] };
+    const detail = rec.detail;
+    const labels = [
+      finite(r.pid) && r.pid > 0 && 'PID ' + r.pid, modelLabel(r.workerModel),
+      r.workerMode && 'mode: ' + r.workerMode, r.workerSource && 'source: ' + r.workerSource, r.shortPath
+    ].filter(Boolean);
+    const nodes = labels.map((text, i) => {
+      const chip = detail.chips[i] ||= element('span', 'detail-chip');
+      label(chip, text);
+      return chip;
+    });
+    if (r.workspaceId && hasWorkerBridge()) {
+      if (!detail.jump) {
+        detail.jump = element('button', 'detail-jump');
+        detail.jump.type = 'button';
+        detail.jump.textContent = 'Open workspace';
+        listen(detail.jump, 'click', event => {
+          event?.stopPropagation?.();
+          if (!disposed && rec.row.workspaceId) {
+            safe(() => orca.plugin.request('roster.focus', { workspaceId: rec.row.workspaceId }));
+          }
+        }, detail.cleanup);
+      }
+      nodes.push(detail.jump);
+    }
+    reconcileChildren(detail.el, nodes);
+    return detail.el;
+  }
+
+  function formatElapsed(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 1) return '<1m';
+    return minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
+  }
+
+  function updateElapsed(rec, now) {
+    const r = rec.row;
+    if (r.stateStartedAt <= EPOCH_MS_THRESHOLD) return;
+    const elapsed = formatElapsed(Math.max(0, Math.floor((now - r.stateStartedAt) / 1000)));
+    if (r.isDelegated) label(rec.subtitle, r.workerMode ? r.workerMode + ' · ' + elapsed : elapsed);
+    else if (r.status !== 'done') label(rec.elapsed, elapsed);
+  }
+
+  function updateRow(rec, r, now) {
+    rec.row = r;
+    const actionable = r.isDelegated || Boolean(hasWorkerBridge() && (r.terminalId || r.workspaceId));
+    const mode = r.workerMode === 'write' || r.workerMode === 'readonly' ? ' mode-' + r.workerMode : '';
+    if (!r.isDelegated) expandedDelegated.delete(r.id);
+    const expanded = expandedDelegated.has(r.id);
+    rec.li.className = 'agent-row' + (r.isWorker ? ' is-worker' : '') +
+      (r.isDelegated ? ' is-delegated' : '') + (r.isCurrentWorkspace ? '' : ' is-remote') + mode +
+      (actionable ? ' is-actionable' : '') + (expanded ? ' is-expanded' : '');
+    rec.li.tabIndex = actionable ? 0 : -1;
+    if (actionable) rec.li.setAttribute('role', 'button');
+    else rec.li.removeAttribute?.('role');
+    if (r.isDelegated) rec.li.setAttribute('aria-expanded', String(expanded));
+    else rec.li.removeAttribute?.('aria-expanded');
+    label(rec.name, r.name);
+    const chips = [rec.name];
+    if (r.isWorker) {
+      rec.worker ||= element('span', 'pill');
+      rec.worker.className = 'pill pill-worker' + (r.isDelegated ? ' pill-delegated' + mode : '');
+      label(rec.worker, r.isDelegated ? 'delegated' : 'worker');
+      chips.push(rec.worker);
+    }
+    if (!r.isCurrentWorkspace && r.workspaceName) {
+      rec.workspace ||= element('span', 'pill pill-ws');
+      label(rec.workspace, r.workspaceName);
+      chips.push(rec.workspace);
+    }
+    rec.status.className = 'pill status-' + r.status;
+    label(rec.status, r.status);
+    chips.push(rec.status);
+    const live = r.stateStartedAt > EPOCH_MS_THRESHOLD;
+    if (live && !r.isDelegated && r.status !== 'done') {
+      rec.elapsed ||= element('span', 'pill pill-elapsed');
+      chips.push(rec.elapsed);
+    }
+    reconcileChildren(rec.main, chips);
+    const children = [rec.main];
+    if (r.taskTitle || (live && r.isDelegated)) {
+      rec.subtitle ||= element('div', 'agent-task');
+      if (!live || !r.isDelegated) label(rec.subtitle, r.taskTitle);
+      children.push(rec.subtitle);
+    }
+    updateElapsed(rec, now);
+    if (expanded) children.push(updateDetail(rec, r));
+    else clearDetail(rec);
+    reconcileChildren(rec.li, children);
+  }
+
+  function discardRow(rec) {
+    clearDetail(rec);
+    for (const cleanup of rec.cleanup) cleanup();
+    expandedDelegated.delete(rec.row.id);
+    rowNodes.delete(rec.row.id);
+  }
+
+  function emptyMessage(collected) {
+    if (agentsError) return 'Agent status unavailable.';
+    if (prefs.rosterScope === 'workers') return collected.total ? 'No workers running. Other agents are active.' : 'No active workers.';
+    if (prefs.rosterScope === 'here' && collected.total) return collected.remoteActive ?
+      'Quiet here. Active in other workspaces.' : 'Quiet here. Finished agents in other workspaces.';
+    return 'All quiet. No agents active.';
   }
 
   function renderAgents() {
+    if (disposed || replayingRoster) return;
     if (isHidden()) { pendingRefresh = true; return; }
-    while (agentList.firstChild) agentList.removeChild(agentList.firstChild);
-    var collected = collectRows();
-    var rows = collected.rows;
+    const scopeChanged = lastScope !== prefs.rosterScope;
+    lastScope = prefs.rosterScope;
+    const collected = collectRows();
+    const rows = collected.rows;
+    const nodes = [];
+    const liveIds = new Set();
+    const now = Date.now();
+    for (const row of rows) {
+      liveIds.add(row.id);
+      const rec = rowNodes.get(row.id) || createRow(row);
+      rowNodes.set(row.id, rec);
+      updateRow(rec, row, now);
+      nodes.push(rec.li);
+    }
+    for (const [id, rec] of rowNodes) {
+      if (!liveIds.has(id)) discardRow(rec);
+    }
     if (!rows.length) {
-      var empty = document.createElement('li');
-      empty.className = 'agent-empty';
-      empty.textContent = agentsError ? 'Agent status unavailable.'
-        : prefs.rosterScope === 'here' && collected.remoteActive > 0 ? 'Quiet here. Active in other workspaces.'
-          : prefs.rosterScope === 'here' && collected.total > 0 ? 'Quiet here. Finished agents in other workspaces.'
-            : 'All quiet. No agents active.';
-      agentList.appendChild(empty);
+      emptyRow ||= element('li', 'agent-empty');
+      emptyRow.textContent = emptyMessage(collected);
+      nodes.push(emptyRow);
+    }
+    const focused = document.activeElement;
+    reconcileChildren(agentList, nodes);
+    if (focused && document.activeElement !== focused && agentList.contains?.(focused)) {
+      focused.focus?.({ preventScroll: true });
     }
     var active = 0;
     var activeWorkers = 0;
     var activeDelegated = 0;
     rows.forEach(function (r) {
-      agentList.appendChild(renderRow(r));
       if (r.status === 'done') return;
       active += 1;
       if (r.isWorker) activeWorkers += 1;
@@ -333,12 +550,32 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     ['idle', 'working', 'waiting', 'done'].forEach(function (m) {
       stage.classList.toggle('mood-' + m, m === mood);
     });
+    if (!scopeChanged && lastMood === 'working' && mood === 'done') {
+      window.clearTimeout(celebrateTimer);
+      stage.classList.add('is-celebrating');
+      celebrateTimer = window.setTimeout(() => {
+        celebrateTimer = null;
+        if (!disposed) stage.classList.remove('is-celebrating');
+      }, 2000);
+    } else if (celebrateTimer !== null && (mood === 'working' || mood === 'waiting')) {
+      window.clearTimeout(celebrateTimer);
+      celebrateTimer = null;
+      stage.classList.remove('is-celebrating');
+    }
+    lastMood = mood;
   }
 
   function listFrom(result) {
     if (Array.isArray(result)) return result;
     if (result && Array.isArray(result.agents)) return result.agents;
     return [];
+  }
+
+  function replayRoster(updates) {
+    // Reconcile the DOM once, after a stale read and the newer events form one roster.
+    replayingRoster = true;
+    try { updates.forEach(apply => apply()); }
+    finally { replayingRoster = false; }
   }
 
   function reconcileContextAgents() {
@@ -370,6 +607,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     });
     if (changed) {
       agents = next;
+      pruneRemoteDone();
       renderAgents();
     }
   }
@@ -377,12 +615,27 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   function refreshContext() {
     var reqEpoch = ++contextEpoch;
     return hostCall('workspace.readContext').then(function (r) {
-      if (reqEpoch !== contextEpoch || r === undefined) return;
+      if (disposed || reqEpoch !== contextEpoch || r === undefined) return;
       context = r && typeof r === 'object' ? (r.context && typeof r.context === 'object' ? r.context : r) : null;
       expectedWsId = '';
       renderContext();
       reconcileContextAgents();
     });
+  }
+
+  function pruneRemoteDone() {
+    const cutoff = Date.now() - 30 * 60_000;
+    const completed = [];
+    for (const [id, a] of agents) {
+      if (a.isCurrentWorkspace !== false || normStatus(a) !== 'done') continue;
+      const at = a.stateStartedAt || a.receivedAt || 0;
+      if (at > EPOCH_MS_THRESHOLD && at < cutoff) agents.delete(id);
+      else completed.push([id, at]);
+    }
+    if (completed.length > 50) {
+      completed.sort((a, b) => a[1] - b[1]);
+      for (const [id] of completed.slice(0, -50)) agents.delete(id);
+    }
   }
 
   function refreshAgents() {
@@ -406,7 +659,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       failed = true;
       return undefined;
     }).then(function (r) {
-      if (pendingRoster !== updates) return;
+      if (disposed || pendingRoster !== updates) return;
       pendingRoster = null;
       if (failed || r === undefined) {
         agentsError = true;
@@ -421,7 +674,8 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
         if (k) next.set(k, a);
       });
       agents = next;
-      updates.forEach(apply => apply());
+      replayRoster(updates);
+      pruneRemoteDone();
       renderAgents();
     });
   }
@@ -443,8 +697,9 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     renderContext();
   }
 
-  function acceptSnapshot(snap) {
+  function acceptSnapshot(snap, updates) {
     usingWorker = true;
+    agents.clear();
     agentsError = Boolean(snap.degraded && !snap.items.length);
     contextEpoch += 1;
     pendingRoster = null;
@@ -459,10 +714,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       var id = str(it.id) || agentKey(it, idx);
       if (id) workerItems.set(id, it);
     });
-    if (isHidden()) {
-      pendingRefresh = true;
-      return;
-    }
+    if (updates?.length) replayRoster(updates);
     renderAgents();
   }
 
@@ -489,14 +741,13 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     const updates = [];
     pendingRoster = updates;
     return safe(function () { return orca.plugin.request('roster.snapshot'); }).then(function (snap) {
-      if (pendingRoster !== updates) return;
+      if (disposed || pendingRoster !== updates) return;
       pendingRoster = null;
       if (validSnapshot(snap)) {
         var snapWs = snap.currentWorkspace && workspaceIdOf(snap.currentWorkspace);
         if (expectedWsId && snapWs && snapWs !== expectedWsId) return;
         expectedWsId = '';
-        acceptSnapshot(snap);
-        updates.forEach(apply => apply());
+        acceptSnapshot(snap, updates);
       } else {
         refreshFallback();
       }
@@ -512,12 +763,62 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     return document.visibilityState === 'hidden';
   }
 
+  function resetParallax() {
+    if (rafId !== null) window.cancelAnimationFrame?.(rafId);
+    rafId = null;
+    pointerX = pointerY = null;
+    stage.style.setProperty('--px', '0px');
+    stage.style.setProperty('--py', '0px');
+    stage.classList.remove('has-parallax');
+  }
+
+  function motionAllowed() {
+    return !disposed && parallaxEnabled && !isHidden() && !motionQuery?.matches;
+  }
+
+  function paintParallax() {
+    rafId = null;
+    if (!motionAllowed() || pointerX === null) return;
+    const rect = stage.getBoundingClientRect?.();
+    if (!rect || !(rect.width > 0 && rect.height > 0)) return;
+    const x = Math.max(-0.5, Math.min(0.5, (pointerX - rect.left) / rect.width - 0.5));
+    const y = Math.max(-0.5, Math.min(0.5, (pointerY - rect.top) / rect.height - 0.5));
+    stage.style.setProperty('--px', Number((x * 6).toFixed(2)) + 'px');
+    stage.style.setProperty('--py', Number((y * 6).toFixed(2)) + 'px');
+    stage.classList.add('has-parallax');
+  }
+
+  function pointerMove(event) {
+    if (!motionAllowed() || !finite(event?.clientX) || !finite(event.clientY)) return;
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+    if (rafId !== null) return;
+    if (typeof window.requestAnimationFrame === 'function') rafId = window.requestAnimationFrame(paintParallax);
+    else paintParallax();
+  }
+
+  function readParallaxSetting(event) {
+    if (event?.key && event.key !== 'parallaxEnabled') return;
+    const version = ++settingsVersion;
+    safe(() => orca?.settings?.get?.('parallaxEnabled')).then(value => {
+      if (disposed || version !== settingsVersion) return;
+      if (typeof value === 'boolean') parallaxEnabled = value;
+      if (!parallaxEnabled) resetParallax();
+    });
+  }
+
+  function elapsedTick() {
+    if (disposed || isHidden()) return;
+    const now = Date.now();
+    for (const rec of rowNodes.values()) updateElapsed(rec, now);
+  }
+
   function scheduleAgentSync() {
     if (isHidden()) { pendingRefresh = true; return; }
     window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(function () {
       syncTimer = 0;
-      if (!pendingRoster && !usingWorker) refreshAgents();
+      if (!disposed && !pendingRoster && !usingWorker) refreshAgents();
     }, 400);
   }
 
@@ -526,6 +827,9 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     stage.classList.toggle('is-paused', hidden);
     if (hidden) {
       wasHidden = true;
+      resetParallax();
+      window.clearInterval?.(elapsedTimer);
+      elapsedTimer = null;
       if (syncTimer) pendingRefresh = true;
       window.clearTimeout(syncTimer);
       syncTimer = 0;
@@ -533,10 +837,15 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     }
     var returning = wasHidden;
     wasHidden = false;
+    if (elapsedTimer === null && typeof window.setInterval === 'function' && typeof window.clearInterval === 'function') {
+      elapsedTimer = window.setInterval(elapsedTick, 30_000);
+    }
     if (returning && pendingRefresh) {
       pendingRefresh = false;
       renderAgents();
       refreshAll();
+    } else if (returning) {
+      elapsedTick();
     }
   }
 
@@ -576,7 +885,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       str(payload && payload.workspaceId)
     ].filter(Boolean);
     if (!ids.length) return;
-    if (pendingRoster) pendingRoster.push(() => onWorkspaceRemoved(payload));
+    if (pendingRoster && pendingRoster.length < 100) pendingRoster.push(() => onWorkspaceRemoved(payload));
     var removed = false;
     agents.forEach(function (a, key) {
       var wsId = str(a && a.workspaceId);
@@ -630,6 +939,8 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   function statusPatch(a) {
     var status = normStatus(a);
     var task = a.task && typeof a.task === 'object' ? a.task : undefined;
+    const start = finite(a.stateStartedAt) ? a.stateStartedAt :
+      normStatus(a.mainAgent) === status ? a.mainAgent?.stateStartedAt : undefined;
     return {
       terminalId: str(a.terminalId) || undefined,
       paneKey: str(a.paneKey) || undefined,
@@ -638,18 +949,29 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       agent: str(a.agent) || undefined,
       state: status || undefined,
       status: status || undefined,
-      stateStartedAt: finite(a.stateStartedAt) ? a.stateStartedAt : undefined,
+      stateStartedAt: finite(start) ? start : undefined,
       receivedAt: finite(a.receivedAt) ? a.receivedAt : undefined,
+      isWorker: typeof a.isWorker === 'boolean' ? a.isWorker : undefined,
       task: task,
-      taskTitle: task && str(task.title) ? str(task.title) : undefined
+      taskTitle: str(a.taskTitle) || str(task?.title) || undefined
     };
+  }
+
+  function mergeStatus(previous, patch) {
+    const next = mergeDefined(previous, patch);
+    // Synthetic timestamps only determine legacy sort order. A real start belongs to one state.
+    if (previous?.stateStartedAt > EPOCH_MS_THRESHOLD && patch.state &&
+        patch.state !== normStatus(previous) && patch.stateStartedAt === undefined) {
+      delete next.stateStartedAt;
+    }
+    return next;
   }
 
   function onAgentStatus(payload) {
     var a = payload && (payload.agent && typeof payload.agent === 'object' ? payload.agent : payload);
     var k = agentKey(a);
     if (!k) return;
-    if (pendingRoster) pendingRoster.push(() => onAgentStatus(payload));
+    if (pendingRoster && pendingRoster.length < 100) pendingRoster.push(() => onAgentStatus(payload));
     var wsCurrent = workspaceIdOf(context);
     var wsCandidates = [str(a.workspaceListId), str(a.workspaceId), str(a.worktreeId)].filter(Boolean);
     var remoteWs = '';
@@ -663,17 +985,17 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     }
     var patch = statusPatch(a);
     patch.isCurrentWorkspace = !remoteWs;
+    patch.workspaceId = remoteWs || wsCurrent || undefined;
     if (!wsCurrent && wsCandidates.length > 0) {
       patch._wsCandidates = wsCandidates;
       patch._wsName = str(a.workspaceName) || str(a.project) || wsCandidates[0];
     }
     if (remoteWs) {
-      patch.workspaceId = remoteWs;
       patch.workspaceName = str(a.workspaceName) || str(a.project) || remoteWs;
     }
     if (usingWorker) {
       var id = findWorkerItem(a, k, remoteWs) || (remoteWs || wsCurrent || 'current') + ':' + k;
-      workerItems.set(id, mergeDefined(workerItems.get(id), patch));
+      workerItems.set(id, mergeStatus(workerItems.get(id), patch));
       if (isHidden()) { pendingRefresh = true; return; }
       renderAgents();
       return;
@@ -681,7 +1003,8 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     var key = remoteWs ? remoteWs + ':' + k : k;
     var isKnown = agents.has(key);
     agentsError = false;
-    agents.set(key, mergeDefined(agents.get(key), patch));
+    agents.set(key, mergeStatus(agents.get(key), patch));
+    pruneRemoteDone();
     if (isHidden()) {
       pendingRefresh = true;
       return;
@@ -696,19 +1019,25 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     applyScene();
   }
 
-  snowBtn.addEventListener('click', function () { setPrefs({ snowEnabled: !prefs.snowEnabled }); });
-  collapseBtn.addEventListener('click', function () { setPrefs({ hudCollapsed: !prefs.hudCollapsed }); });
+  listen(snowBtn, 'click', function () { setPrefs({ snowEnabled: !prefs.snowEnabled }); });
+  listen(collapseBtn, 'click', function () { setPrefs({ hudCollapsed: !prefs.hudCollapsed }); });
   intensityBtns.forEach(function (b) {
-    b.addEventListener('click', function () { setPrefs({ snowIntensity: b.getAttribute('data-intensity'), snowEnabled: true }); });
+    listen(b, 'click', function () { setPrefs({ snowIntensity: b.getAttribute('data-intensity'), snowEnabled: true }); });
   });
   backdropBtns.forEach(function (b) {
-    b.addEventListener('click', function () { setPrefs({ scene: b.getAttribute('data-backdrop') }); });
+    listen(b, 'click', function () { setPrefs({ scene: b.getAttribute('data-backdrop') }); });
   });
   scopeBtns.forEach(function (b) {
-    b.addEventListener('click', function () { setPrefs({ rosterScope: b.getAttribute('data-scope') }); });
+    listen(b, 'click', function () { setPrefs({ rosterScope: b.getAttribute('data-scope') }); });
   });
 
-  document.addEventListener('visibilitychange', syncVisibility);
+  resetParallax();
+  listen(stage, 'pointermove', pointerMove);
+  listen(stage, 'pointerleave', resetParallax);
+  listen(motionQuery, 'change', () => { if (motionQuery.matches) resetParallax(); });
+  subscribe(callback => orca?.settings?.onDidChange?.(callback), readParallaxSetting);
+  readParallaxSetting();
+  listen(document, 'visibilitychange', syncVisibility);
   syncVisibility();
   applyPrefs();
   renderContext();
@@ -717,20 +1046,35 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   on('workspace.changed', onWorkspaceChanged);
   on('workspace.removed', onWorkspaceRemoved);
   on('agent.status.changed', onAgentStatus);
-  if (orca && orca.plugin && typeof orca.plugin.on === 'function') {
-    safe(function () { return orca.plugin.on('roster.updated', applyWorkerSnapshot); });
-  }
+  subscribe(callback => orca?.plugin?.on?.('roster.updated', callback), applyWorkerSnapshot);
 
   if (isHidden()) pendingRefresh = true;
   else refreshAll();
 
   return {
     replace(next) {
+      if (disposed) return;
       const changedScope = prefs.rosterScope !== next.rosterScope;
       const changedVisuals = prefs.scene !== next.scene || prefs.hudCollapsed !== next.hudCollapsed ||
         prefs.snowEnabled !== next.snowEnabled || prefs.snowIntensity !== next.snowIntensity;
       prefs = next;
       if (changedVisuals || changedScope) applyPrefs();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      window.clearTimeout(syncTimer);
+      window.clearTimeout(celebrateTimer);
+      window.clearInterval?.(elapsedTimer);
+      if (sceneFrame !== null) window.cancelAnimationFrame?.(sceneFrame);
+      resetParallax();
+      stage.classList.remove('is-celebrating');
+      if (pendingRoster) pendingRoster.length = 0;
+      pendingRoster = null;
+      for (const rec of rowNodes.values()) discardRow(rec);
+      for (const cleanup of cleanups.splice(0)) safe(cleanup);
+      agents.clear();
+      workerItems.clear();
     }
   };
 }

@@ -6,8 +6,10 @@ export type DelegatedWorker = {
   pid: number
   engine: string
   mode: 'write' | 'readonly' | null
+  model: string | null
   workdir: string | null
   folderName: string | null
+  shortPath: string | null
   elapsedSec: number
   startedAt: number
   source: 'wrapper' | 'cli'
@@ -16,7 +18,7 @@ export type DelegatedWorker = {
 export type DelegatedScanner = (knownWorkspacePaths: string[], signal?: AbortSignal) =>
   Promise<DelegatedWorker[]> | DelegatedWorker[]
 
-type Job = Pick<DelegatedWorker, 'engine' | 'mode' | 'workdir' | 'source'>
+type Job = Pick<DelegatedWorker, 'engine' | 'mode' | 'workdir' | 'source' | 'model'>
 type PsRow = { pid: number; ppid: number; etime: string; command: string }
 
 const psDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -117,20 +119,9 @@ function wrapperDirectory(tail: string, paths: string[]): string | null {
   if (/^["']/.test(tail)) return word(tail).value || null
   const known = knownPath(tail, paths)
   if (known) return known
-  // Split off the last absolute prompt-file argument, keeping spaces in the directory.
-  const fileExtension = /\.(?:txt|md|prompt|json)["']?$/i.test(tail)
-  let lastHint = -1
-  for (const hint of tail.matchAll(/\/(?:scratch|tmp|var\/folders|\.gemini|agy-sessions)\//gi)) lastHint = hint.index
-  let last = -1
-  for (const split of tail.matchAll(/\s+(?=["']?(?:\/|~\/))/g)) {
-    if (fileExtension || split.index < lastHint) last = split.index
-  }
-  if (last >= 0) return tail.slice(0, last)
-  if (fileExtension) {
-    const relativeFile = /\s+(?:"[^"]+"|'[^']+'|\S+)$/.exec(tail)
-    if (relativeFile) return tail.slice(0, relativeFile.index)
-  }
-  return tail
+  // Match the prompt boundary before any path mentioned inside a quoted prompt.
+  const prompt = /\s+(?=["']?(?:\/|~\/|\.\.?\/)|(?:"(?:\\.|[^"\\])*"|'[^']*'|\S+\.(?:txt|md|prompt|json))\s*$)/i.exec(tail)
+  return prompt ? tail.slice(0, prompt.index) : tail
 }
 
 const wrapperArgs = /^(codex|claude|mythos|carbon|gemini|opencode|aider|amp)\s+(write|readonly)(?:\s+(.*))?$/
@@ -141,6 +132,25 @@ const optionValues = new Set([
   '--output-last-message', '-o', '--profile', '--add-dir', '--effort', '--max-turns'
 ])
 
+function sanitizeModel(raw: string): string | null {
+  return raw.trim().replace(/\s+/g, ' ').slice(0, 64) || null
+}
+
+function stripHomePrefix(workdir: string): { relative: string; isHomeRoot: boolean } {
+  const path = workdir.normalize('NFC').replace(/[\\/]+/g, '/')
+  const pathWithoutDrive = path.replace(/^[a-z]:(?=\/)/i, '')
+  const home = /^(?:\/(?:Users|home)\/[^/]+|~)(?:\/(.*))?$/i.exec(pathWithoutDrive)
+  if (!home) return { relative: path.replace(/^\/+/, ''), isHomeRoot: false }
+  return { relative: home[1] ?? '', isHomeRoot: !home[1] }
+}
+
+function formatShortPath(workdir: string | null): string | null {
+  if (!workdir) return null
+  const { relative, isHomeRoot } = stripHomePrefix(workdir)
+  if (isHomeRoot) return null
+  return relative.split('/').filter(Boolean).slice(-2).join('/') || null
+}
+
 function parseCli(engine: string, args: string, paths: string[]): Job | null {
   let headless = false
   let hasPrompt = false
@@ -149,6 +159,7 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
   let mode: Job['mode'] = null
   let workdir: string | null = null
   let model = ''
+  let modelDisplay: string | null = null
   let cursor = 0
   while (cursor < args.length) {
     const token = word(args, cursor)
@@ -176,14 +187,17 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
     if (!optionValues.has(key)) continue
     const isDirectory = engine === 'codex' && (key === '-C' || key === '--cd')
     const start = equals < 0 ? cursor : args.indexOf('=', token.start) + 1
-    const argument = word(args, start)
-    if (!argument.value || (equals < 0 && argument.value.startsWith('-'))) continue
+    const argument = equals >= 0 && start === token.end ? { start, end: start, value: '' } : word(args, start)
+    if (equals < 0 && argument.value.startsWith('-')) continue
     const known = isDirectory ? knownCliDirectory(args, argument.start, paths) : null
     const value = known?.value ?? argument.value
     cursor = known?.end ?? argument.end
     if ((key === '--input-format' || key === '--output-format') && value === 'stream-json') streamJson = true
-    if (isDirectory) workdir = value
-    if (key === '--model' || key === '-m') model = value.toLowerCase()
+    if (isDirectory) workdir = value || null
+    if (key === '--model' || key === '-m') {
+      model = value.toLowerCase()
+      modelDisplay = sanitizeModel(value)
+    }
     if (engine === 'codex' && (key === '--sandbox' || key === '-s')) {
       if (value === 'read-only') mode = 'readonly'
       if (value === 'workspace-write' || value === 'danger-full-access') mode = 'write'
@@ -198,7 +212,7 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
   if (!headless || (streamJson && !print)) return null
   if (engine === 'claude' && model.includes('mythos')) engine = 'mythos'
   if (engine === 'agy' && model.includes('carbon')) engine = 'carbon'
-  return { engine, mode, workdir, source: 'cli' }
+  return { engine, mode, workdir, source: 'cli', model: modelDisplay }
 }
 
 function scriptPath(command: string, first: ReturnType<typeof word>) {
@@ -243,7 +257,10 @@ function inspect(command: string, paths: string[]): Job | 'managed' | 'session' 
     if (program === 'node' || program === 'bun') return null
     const parts = wrapperArgs.exec(args)
     if (!parts) return null
-    return { engine: parts[1], mode: parts[2] as Job['mode'], workdir: wrapperDirectory(parts[3] ?? '', paths), source: 'wrapper' }
+    return {
+      engine: parts[1], mode: parts[2] as Job['mode'],
+      workdir: wrapperDirectory(parts[3] ?? '', paths), source: 'wrapper', model: null
+    }
   }
   const cli = name === 'codex.js' ? 'codex' : name
   if (cli !== 'codex' && cli !== 'claude' && cli !== 'agy') return null
@@ -269,8 +286,11 @@ export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: str
     else if (job === 'session') interactive.add(row.pid)
     else if (job) {
       const elapsedSec = parseEtime(row.etime)
+      const folderName = job.workdir && !stripHomePrefix(job.workdir).isHomeRoot
+        ? basename(job.workdir.replace(/\\/g, '/')) : null
       candidates.set(row.pid, {
-        id: `delegated:${row.pid}`, pid: row.pid, ...job, folderName: job.workdir ? basename(job.workdir) : null,
+        id: `delegated:${row.pid}`, pid: row.pid, ...job, folderName,
+        model: job.model ?? null, shortPath: formatShortPath(job.workdir),
         elapsedSec, startedAt: now - elapsedSec * 1000
       })
     }
@@ -304,8 +324,11 @@ export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: str
     }
     if (!root) continue
     const existing = roots.get(root.pid) ?? { ...root }
-    if (existing.source === 'wrapper' && existing.engine !== 'mythos' && existing.engine !== 'carbon' &&
-        (candidate.engine === 'mythos' || candidate.engine === 'carbon')) existing.engine = candidate.engine
+    if (existing.source === 'wrapper') {
+      if (!existing.model && candidate.model) existing.model = candidate.model
+      if (existing.engine !== 'mythos' && existing.engine !== 'carbon' &&
+          (candidate.engine === 'mythos' || candidate.engine === 'carbon')) existing.engine = candidate.engine
+    }
     roots.set(root.pid, existing)
   }
   return [...roots.values()].sort((a, b) => b.startedAt - a.startedAt || a.pid - b.pid)
@@ -327,16 +350,10 @@ export function psEnvironment(baseEnv: NodeJS.ProcessEnv = process.env, platform
 export async function scanLocalDelegatedWorkers(knownWorkspacePaths: string[], signal?: AbortSignal): Promise<DelegatedWorker[]> {
   if (process.platform === 'win32') return []
   signal?.throwIfAborted()
-  try {
-    const output = await new Promise<string>((resolve, reject) => {
-      execFile('ps', ['-axo', 'pid=,ppid=,etime=,command='], { timeout: 1500, maxBuffer: 2 * 1024 * 1024, signal, env: psEnvironment() },
-        (error, stdout) => error ? reject(error) : resolve(stdout))
-    })
-    signal?.throwIfAborted()
-    return parseDelegatedWorkers(output, knownWorkspacePaths)
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw error
-    signal?.throwIfAborted()
-    return []
-  }
+  const output = await new Promise<string>((resolve, reject) => {
+    execFile('ps', ['-axo', 'pid=,ppid=,etime=,command='], { timeout: 1500, maxBuffer: 2 * 1024 * 1024, signal, env: psEnvironment() },
+      (error, stdout) => error ? reject(error) : resolve(stdout))
+  })
+  signal?.throwIfAborted()
+  return parseDelegatedWorkers(output, knownWorkspacePaths)
 }

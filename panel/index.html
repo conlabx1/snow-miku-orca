@@ -42,12 +42,19 @@
           <stop offset=".54" stop-color="#f6fdff" stop-opacity=".85"/>
           <stop offset="1" stop-color="#97bedb" stop-opacity=".36"/>
         </linearGradient>
-        <filter id="star-sparkle" x="-8%" y="-5%" width="116%" height="110%">
-          <feGaussianBlur stdDeviation="1"/>
-          <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
-        </filter>
+        <radialGradient id="star-aura">
+          <stop stop-color="#ffffff" stop-opacity=".85"/>
+          <stop offset=".24" stop-color="#e5f7ff" stop-opacity=".52"/>
+          <stop offset=".58" stop-color="#acd9ff" stop-opacity=".18"/>
+          <stop offset="1" stop-color="#acd9ff" stop-opacity="0"/>
+        </radialGradient>
         <marker id="star-diamond" markerUnits="userSpaceOnUse" viewBox="-5 -7 10 14" markerWidth="7" markerHeight="10">
           <path d="M0-7 Q.5-1 4.8 0 Q.5 1 0 7 Q-.5 1-4.8 0 Q-.5-1 0-7Z" fill="#f4fbff"/>
+        </marker>
+        <marker id="twinkle-diamond" markerUnits="userSpaceOnUse" viewBox="-7 -7 14 14" markerWidth="14" markerHeight="14">
+          <circle r="7" fill="url(#star-aura)"/>
+          <circle r="3.2" fill="none" stroke="#c7ecff" stroke-width=".5" opacity=".6"/>
+          <path d="M0-5Q.5-.8 3.5 0Q.5.8 0 5Q-.5.8-3.5 0Q-.5-.8 0-5Z" fill="#f7fcff"/>
         </marker>
         <marker id="frost-flake" markerUnits="userSpaceOnUse" viewBox="-12 -12 24 24" markerWidth="19" markerHeight="19">
           <g fill="none" stroke="#91c4de" stroke-width="2" stroke-linejoin="round">
@@ -68,7 +75,7 @@
         </g>
         <g fill="none" marker-start="url(#star-diamond)" marker-mid="url(#star-diamond)" marker-end="url(#star-diamond)">
           <polyline opacity=".76" points="62,72 214,61 110,146 302,174 165,193 243,293 77,321 199,395 141,480"/>
-          <g class="celestial-twinkle" filter="url(#star-sparkle)">
+          <g class="celestial-twinkle" marker-start="url(#twinkle-diamond)" marker-mid="url(#twinkle-diamond)" marker-end="url(#twinkle-diamond)">
             <polyline points="160,99 272,144 134,212 77,263 200,277 175,335 300,403 219,458"/>
           </g>
         </g>
@@ -128,42 +135,47 @@
           <polyline opacity=".82" marker-start="url(#frost-flake)" marker-mid="url(#frost-flake)" marker-end="url(#frost-flake)" points="89,239 147,130 282,317 124,362 199,426"/>
           <g marker-start="url(#star-diamond)" marker-mid="url(#star-diamond)" marker-end="url(#star-diamond)">
             <polyline points="68,129 171,177 121,258 203,272 88,303 244,345 147,416 219,479"/>
-            <polyline class="celestial-twinkle" filter="url(#star-sparkle)" points="109,144 142,197 267,252 176,289 197,348 99,403 252,452"/>
+            <polyline class="celestial-twinkle" marker-start="url(#twinkle-diamond)" marker-mid="url(#twinkle-diamond)" marker-end="url(#twinkle-diamond)" points="109,144 142,197 267,252 176,289 197,348 99,403 252,452"/>
           </g>
           <path stroke="#94bed1" stroke-width="1.6" stroke-linecap="round" opacity=".67"
                 d="M105 120h.1 M165 151h.1 M208 159h.1 M87 205h.1 M120 228h.1 M181 248h.1 M221 257h.1 M270 270h.1 M98 284h.1 M160 302h.1 M238 315h.1 M146 338h.1 M204 381h.1 M94 392h.1 M267 431h.1 M172 459h.1"/>
         </g>
       </g>
     </svg>
-    <img id="backdrop-night" class="backdrop" src="./assets/sidebar-night.webp" alt="Full-body portrait of 2019 Snow Princess Miku holding a crystal scepter under the aurora, her white boots on the snow." aria-hidden="true">
-    <img id="backdrop-day" class="backdrop" src="./assets/sidebar-day.webp" alt="Full-body portrait of 2019 Snow Princess Miku in a blue and white gown, stepping across sunlit snow in white boots." aria-hidden="true">
+    <img id="backdrop-night" class="backdrop" decoding="async" src="./assets/sidebar-night.webp" alt="Full-body portrait of 2019 Snow Princess Miku holding a crystal scepter under the aurora, her white boots on the snow." aria-hidden="true">
+    <img id="backdrop-day" class="backdrop" decoding="async" src="./assets/sidebar-day.webp" alt="Full-body portrait of 2019 Snow Princess Miku in a blue and white gown, stepping across sunlit snow in white boots." aria-hidden="true">
 
     <svg id="aurora-overlay" viewBox="0 0 400 420" preserveAspectRatio="none" aria-hidden="true">
       <defs>
         <linearGradient id="aurora-a" x1="28%" y1="0%" x2="54%" y2="100%">
           <stop stop-color="#39c5bb" stop-opacity="0"/>
-          <stop offset=".36" stop-color="#39c5bb" stop-opacity=".52"/>
-          <stop offset=".63" stop-color="#9ff5de" stop-opacity=".74"/>
-          <stop offset=".81" stop-color="#39c5bb" stop-opacity=".52"/>
+          <stop offset=".16" stop-color="#39c5bb" stop-opacity=".09"/>
+          <stop offset=".38" stop-color="#5dd8c7" stop-opacity=".38"/>
+          <stop offset=".58" stop-color="#9ff5de" stop-opacity=".64"/>
+          <stop offset=".76" stop-color="#70e0ce" stop-opacity=".36"/>
+          <stop offset=".9" stop-color="#39c5bb" stop-opacity=".08"/>
           <stop offset="1" stop-color="#39c5bb" stop-opacity="0"/>
         </linearGradient>
         <linearGradient id="aurora-b" x1="75%" y1="0%" x2="42%" y2="100%">
           <stop stop-color="#8fd3f4" stop-opacity="0"/>
-          <stop offset=".32" stop-color="#8fd3f4" stop-opacity=".53"/>
-          <stop offset=".61" stop-color="#bbebff" stop-opacity=".66"/>
+          <stop offset=".15" stop-color="#8fd3f4" stop-opacity=".08"/>
+          <stop offset=".36" stop-color="#9cddf7" stop-opacity=".34"/>
+          <stop offset=".58" stop-color="#bbebff" stop-opacity=".59"/>
+          <stop offset=".77" stop-color="#a2dff6" stop-opacity=".28"/>
+          <stop offset=".92" stop-color="#8fd3f4" stop-opacity=".06"/>
           <stop offset="1" stop-color="#8fd3f4" stop-opacity="0"/>
         </linearGradient>
         <linearGradient id="aurora-c" x1="26%" y1="0%" x2="68%" y2="100%">
           <stop stop-color="#9b82f3" stop-opacity="0"/>
-          <stop offset=".45" stop-color="#9b82f3" stop-opacity=".47"/>
-          <stop offset=".7" stop-color="#cec1ff" stop-opacity=".54"/>
+          <stop offset=".22" stop-color="#9b82f3" stop-opacity=".09"/>
+          <stop offset=".43" stop-color="#ae9aef" stop-opacity=".32"/>
+          <stop offset=".62" stop-color="#cec1ff" stop-opacity=".49"/>
+          <stop offset=".81" stop-color="#b2a2f1" stop-opacity=".25"/>
+          <stop offset=".93" stop-color="#9b82f3" stop-opacity=".05"/>
           <stop offset="1" stop-color="#9b82f3" stop-opacity="0"/>
         </linearGradient>
-        <filter id="aurora-blur" x="-8%" y="-8%" width="116%" height="116%">
-          <feGaussianBlur stdDeviation="2.8"/>
-        </filter>
       </defs>
-      <g filter="url(#aurora-blur)">
+      <g>
         <path class="ribbon ribbon-a" fill="url(#aurora-a)"
               d="M-46 19C24 63 105 78 145 131S158 210 128 251C101 286 118 313 166 345S273 391 317 426C255 393 206 396 149 361S75 290 113 233C143 189 147 165 123 137S17 78-46 52Z"/>
         <path class="ribbon ribbon-b" fill="url(#aurora-b)"
@@ -206,6 +218,7 @@
           <div class="segmented" role="group" aria-label="Agent scope">
             <button class="seg" type="button" data-scope="all" aria-pressed="true">All</button>
             <button class="seg" type="button" data-scope="here" aria-pressed="false">Here</button>
+            <button class="seg" type="button" data-scope="workers" aria-pressed="false">Workers</button>
           </div>
         </div>
       </div>

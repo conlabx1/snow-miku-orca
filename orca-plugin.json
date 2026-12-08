@@ -4,7 +4,7 @@
   "main": "worker/index.ts",
   "id": "snow-miku",
   "name": "Snow Miku",
-  "version": "0.3.6",
+  "version": "0.4.0",
   "description": "Snow Miku glacier and aurora themes, terminal palettes, frosted icons, a live sidebar roster and an illustrated workspace stage for .snowmiku files.",
   "license": "MIT",
   "author": {
@@ -36,6 +36,66 @@
     }
   ],
   "contributes": {
+    "statusBarItems": [
+      {
+        "id": "snow-miku-status",
+        "text": "Idle",
+        "icon": "star",
+        "tone": "neutral",
+        "tooltip": "Snow Miku: All quiet",
+        "command": "snow-miku.statusBarAction"
+      }
+    ],
+    "commands": [
+      {
+        "id": "snow-miku.statusBarAction",
+        "title": "Snow Miku: Focus Waiting Agent or Toggle Sidebar"
+      },
+      {
+        "id": "snow-miku.focusWaiting",
+        "title": "Snow Miku: Focus Waiting Agent"
+      },
+      {
+        "id": "snow-miku.toggleSnow",
+        "title": "Snow Miku: Toggle Snow"
+      },
+      {
+        "id": "snow-miku.cycleScene",
+        "title": "Snow Miku: Cycle Scene"
+      }
+    ],
+    "settings": [
+      {
+        "key": "notificationsEnabled",
+        "title": "Desktop Notifications",
+        "description": "Show notifications when an agent waits for input or finishes a longer job.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "notifyMinSeconds",
+        "title": "Completion Notification Threshold (seconds)",
+        "description": "Minimum runtime in seconds before notifying on task or delegated worker completion.",
+        "type": "integer",
+        "default": 30,
+        "minimum": 0,
+        "maximum": 3600
+      },
+      {
+        "key": "statusBarEnabled",
+        "title": "Show Status Bar Item",
+        "description": "Display live active agent and worker status in Orca's bottom status bar.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "parallaxEnabled",
+        "title": "Subtle Cursor Parallax",
+        "description": "Gently shift backdrop depth on pointer hover when reduced motion is off.",
+        "type": "boolean",
+        "default": true
+      }
+    ],
     "themes": [
       {
         "id": "snow-miku-dark",
@@ -137,7 +197,16 @@
       "kind": "workspace:read"
     },
     {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
       "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
     }
   ]
 }

@@ -1,5 +1,5 @@
 import { assert, mockEditorHost, test } from 'orca/testing'
-import { DEFAULT_STAGE_DOC, encodeStageDoc, startStageSession } from './sync.js'
+import { DEFAULT_STAGE_DOC, encodeStageDoc, normalizeStageDoc, startStageSession } from './sync.js'
 
 test('loads a stage and retains fields written by other versions', async () => {
   const extras = { costumes: ['winter'], display: { sparkle: true } }
@@ -66,6 +66,26 @@ test('malformed initial JSON opens at defaults without changing the file', async
     await host.flush()
     assert.equal(host.text, '{"scene":')
     assert.equal(host.edits.length, 0)
+    session.dispose()
+  } finally {
+    host.dispose()
+  }
+})
+
+test('workers scope survives saves and outside edits, and unknown scopes use all', async () => {
+  assert.equal(normalizeStageDoc({ rosterScope: 'workers' }).rosterScope, 'workers')
+  for (const rosterScope of ['unknown', null, ['workers']]) {
+    assert.equal(normalizeStageDoc({ rosterScope }).rosterScope, 'all')
+  }
+  const host = mockEditorHost({ text: '{"rosterScope":"here"}' })
+  try {
+    const session = await startStageSession(host.orca.document)
+    session.change({ ...session.value, rosterScope: 'workers' })
+    host.replace('{"rosterScope":"all","note":"outside"}')
+    await host.flush()
+    const saved = JSON.parse(host.text ?? '')
+    assert.deepEqual(saved, { ...DEFAULT_STAGE_DOC, rosterScope: 'workers', note: 'outside' })
+    assert.deepEqual(session.value, saved)
     session.dispose()
   } finally {
     host.dispose()

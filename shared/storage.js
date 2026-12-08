@@ -20,7 +20,7 @@ export function connectStoredPrefs(storage, key, decode, encode, replace, onErro
         await storage.set(key, encode(value))
       }
     } catch {
-      onError()
+      if (!disposed) onError()
     } finally {
       writing = false
       if (pendingWrite) void save()
@@ -40,7 +40,7 @@ export function connectStoredPrefs(storage, key, decode, encode, replace, onErro
     } catch {
       if (version !== readVersion) return
       retryRead = loading
-      onError()
+      if (!disposed) onError()
       return
     }
     if (version !== readVersion) return
@@ -56,6 +56,7 @@ export function connectStoredPrefs(storage, key, decode, encode, replace, onErro
 
   if (loading) void read()
   const listener = storage?.onDidChange?.(event => {
+    if (disposed) return
     const changedKey = typeof event === 'string' ? event : event?.key
     if ((changedKey !== undefined && changedKey !== key) || !storage?.get) return
     if (writing) refreshAfterWrite = true
@@ -64,6 +65,7 @@ export function connectStoredPrefs(storage, key, decode, encode, replace, onErro
 
   return {
     change(patch) {
+      if (disposed) return
       value = { ...value, ...patch }
       replace(value)
       if (loading) {
@@ -75,8 +77,9 @@ export function connectStoredPrefs(storage, key, decode, encode, replace, onErro
       }
     },
     dispose() {
+      if (disposed) return
       disposed = true
-      listener?.dispose()
+      listener?.dispose?.()
     }
   }
 }

@@ -9,23 +9,22 @@
 </head>
 <body>
   <main id="stage" class="scene-night mood-idle" aria-labelledby="stage-title">
-    <img id="backdrop-night-wide" class="backdrop night wide" src="./assets/main-night-wide.webp" alt="Snow Princess Miku holding her crystal scepter beside a baby orca with headphones and a laptop under the full moon">
-    <img id="backdrop-night-portrait" class="backdrop night portrait" src="./assets/main-night-portrait.webp" alt="Snow Princess Miku kneeling beside a baby orca at a laptop beneath the northern lights">
-    <img id="backdrop-day-portrait" class="backdrop day" src="./assets/main-day-portrait.webp" alt="Snow Princess Miku standing with a baby orca at its laptop in sparkling glacial daylight" aria-hidden="true">
+    <img id="backdrop-night-wide" class="backdrop night wide" decoding="async" src="./assets/main-night-wide.webp" alt="Snow Princess Miku holding her crystal scepter beside a baby orca with headphones and a laptop under the full moon">
+    <img id="backdrop-night-portrait" class="backdrop night portrait" decoding="async" src="./assets/main-night-portrait.webp" alt="Snow Princess Miku kneeling beside a baby orca at a laptop beneath the northern lights">
+    <img id="backdrop-day-portrait" class="backdrop day" decoding="async" src="./assets/main-day-portrait.webp" alt="Snow Princess Miku standing with a baby orca at its laptop in sparkling glacial daylight" aria-hidden="true">
 
     <svg id="aurora-overlay" viewBox="0 0 800 220" preserveAspectRatio="none" aria-hidden="true">
       <defs>
-        <linearGradient id="polar-light">
-          <stop stop-color="#49e6da" stop-opacity="0"/>
-          <stop offset=".28" stop-color="#66f8d1" stop-opacity=".8"/>
-          <stop offset=".65" stop-color="#c6abff" stop-opacity=".7"/>
+        <radialGradient id="polar-light" cx="49%" cy="55%" r="58%">
+          <stop stop-color="#a5ffe5" stop-opacity=".66"/>
+          <stop offset=".24" stop-color="#66f8d1" stop-opacity=".53"/>
+          <stop offset=".55" stop-color="#a5deee" stop-opacity=".37"/>
+          <stop offset=".76" stop-color="#c6abff" stop-opacity=".19"/>
+          <stop offset=".91" stop-color="#9ed9ff" stop-opacity=".05"/>
           <stop offset="1" stop-color="#89deff" stop-opacity="0"/>
-        </linearGradient>
-        <filter id="polar-haze" x="-15%" y="-50%" width="130%" height="200%">
-          <feGaussianBlur stdDeviation="8"/>
-        </filter>
+        </radialGradient>
       </defs>
-      <g fill="url(#polar-light)" filter="url(#polar-haze)">
+      <g fill="url(#polar-light)">
         <path class="ribbon" d="M-50 144Q76 40 195 94T460 76T849 14V36Q634 87 471 92T185 110T-50 159Z"/>
         <path class="ribbon ribbon-low" d="M-40 95Q124 168 282 73T548 56T859 28V39Q692 97 531 71T279 90T-40 109Z"/>
       </g>
@@ -47,6 +46,7 @@
           </div>
           <div class="headings">
             <h1 id="stage-title">Snow Miku Stage</h1>
+            <input id="stage-title-input" class="stage-title-input" type="text" maxlength="80" aria-label="Stage title" autocomplete="off" hidden>
             <div class="workspace">
               <span id="workspace-name" title="Workspace">Snow Miku</span>
               <span id="workspace-branch" class="pill branch" hidden></span>
@@ -64,6 +64,7 @@
           <div class="segmented scope" role="group" aria-label="Agent scope">
             <button type="button" data-scope="all" aria-pressed="true">All</button>
             <button type="button" data-scope="here" aria-pressed="false">Here</button>
+            <button type="button" data-scope="workers" aria-pressed="false">Workers</button>
           </div>
         </div>
       </header>

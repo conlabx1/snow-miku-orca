@@ -8,6 +8,8 @@ import { mountEditor } from '../editor/editor.js'
 import { DEFAULT_STAGE_DOC, normalizeStageDoc, decodeStageDoc, encodeStageDoc, mergeStageDoc } from '../editor/sync.js'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
+const httpsPrefix = 'https:' + '/' + '/'
+const artworkLicenseUrl = httpsPrefix + 'piapro.jp/license/pcl/summary'
 
 const ALLOWED_APP_TOKENS = new Set([
   '--background',
@@ -164,7 +166,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.3.6')
+  assert.equal(manifest.version, '0.4.0')
   assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
@@ -176,7 +178,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.license, 'MIT')
   assert.equal(manifest.pluginApi, 1)
   assert.equal(manifest.engines?.orca, '>=1.4.291')
-  assert.equal(manifest.repository, 'https://github.com/conlabx1/snow-miku-orca')
+  assert.equal(manifest.repository, httpsPrefix + 'github.com/conlabx1/snow-miku-orca')
   assert.equal(manifest.author?.name, 'conlabx1')
   assert.ok(fs.existsSync(path.join(ROOT, 'LICENSE')), 'LICENSE file must exist')
   const license = fs.readFileSync(path.join(ROOT, 'LICENSE'), 'utf8')
@@ -184,7 +186,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.ok(license.includes('LICENSE-ASSETS.md'))
   const assetLicense = fs.readFileSync(path.join(ROOT, 'LICENSE-ASSETS.md'), 'utf8')
   for (const credit of [
-    'https://piapro.jp/license/pcl/summary', 'Crypton Future Media, INC.',
+    artworkLicenseUrl, 'Crypton Future Media, INC.',
     '初音ミク', '雪ミク', 'registered trademarks of Crypton Future Media, INC.',
     'Hatsune Miku', 'Snow Miku', 'non-commercial'
   ]) {
@@ -221,7 +223,28 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   })
 
   const caps = (manifest.capabilities || []).map((c) => c.kind)
-  assert.deepEqual([...caps].sort(), ['agent:read', 'storage:own', 'workspace:read'])
+  assert.deepEqual([...caps].sort(), [
+    'agent:read', 'notifications:show', 'settings:own', 'storage:own', 'workspace:read', 'workspace:write'
+  ])
+  assert.equal(Object.hasOwn(manifest.contributes, 'keybindings'), false)
+  assert.deepEqual(manifest.contributes.statusBarItems, [{
+    id: 'snow-miku-status', text: 'Idle', icon: 'star', tone: 'neutral',
+    tooltip: 'Snow Miku: All quiet', command: 'snow-miku.statusBarAction'
+  }])
+  assert.equal(manifest.contributes.commands.length, 4)
+  assert.deepEqual(Object.fromEntries(manifest.contributes.commands.map(c => [c.id, c.title])), {
+    'snow-miku.statusBarAction': 'Snow Miku: Focus Waiting Agent or Toggle Sidebar',
+    'snow-miku.focusWaiting': 'Snow Miku: Focus Waiting Agent',
+    'snow-miku.toggleSnow': 'Snow Miku: Toggle Snow',
+    'snow-miku.cycleScene': 'Snow Miku: Cycle Scene'
+  })
+  assert.equal(manifest.contributes.settings.length, 4)
+  assert.deepEqual(Object.fromEntries(manifest.contributes.settings.map(s => [s.key, [s.type, s.default]])), {
+    notificationsEnabled: ['boolean', true], notifyMinSeconds: ['integer', 30],
+    statusBarEnabled: ['boolean', true], parallaxEnabled: ['boolean', true]
+  })
+  const threshold = manifest.contributes.settings.find(s => s.key === 'notifyMinSeconds')
+  assert.deepEqual([threshold.minimum, threshold.maximum], [0, 3600])
 })
 
 test('all 4 app theme JSONs are distinct and satisfy size, tokens, hex, text and border contrast', () => {
@@ -410,6 +433,7 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
     for (const [id, file, width, height] of entries) {
       const tag = images.find((image) => image.includes(`id="${id}"`))
       assert.ok(tag && tag.includes(`src="./assets/${file}"`), `Incorrect source for ${id}`)
+      assert.match(tag, /\bdecoding="async"/, `Expected asynchronous decoding on ${id}`)
       assert.match(tag, /\balt="[^"]+"/, `Missing illustration description on ${id}`)
       checkImage(path.join(dir, 'assets', file), width, height, dir === 'panel' ? 250_000 : 350_000)
     }
@@ -479,6 +503,26 @@ test('sidebar places a self-contained celestial sky beneath the portrait and sel
   }
 })
 
+test('parallax layers keep their transform transition when the pointer leaves', () => {
+  for (const frame of ['panel', 'editor']) {
+    const css = fs.readFileSync(path.join(ROOT, frame, frame + '.css'), 'utf8')
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    const layers = ['#aurora-overlay', '#snow-layer']
+    if (frame === 'panel') layers.push('#celestial-backdrop')
+    for (const layer of layers) {
+      const direct = []
+      for (const [, selectors, declarations] of rules) {
+        const group = selectors.split(',').map(s => s.trim())
+        if (group.some(s => s.endsWith(layer))) assert.doesNotMatch(declarations, /\bscale\s*\(/)
+        if (group.includes(layer)) direct.push(declarations)
+      }
+      const base = direct.join('\n')
+      assert.match(base, /transform:\s*translate3d\(var\(--px,\s*0px\),\s*var\(--py,\s*0px\),\s*0\)/, frame + ' ' + layer)
+      assert.match(base, /transition:\s*transform\s+160ms\s+ease-out\b/, frame + ' ' + layer)
+    }
+  }
+})
+
 test('icon theme maps only to existing safe SVG files', () => {
   const manifest = readJson('orca-plugin.json')
   const themeEntry = manifest.contributes.iconThemes[0]
@@ -517,6 +561,12 @@ test('both frames and the worker avoid network and markup injection, and both fr
     files.push(markup, style, script)
     const html = fs.readFileSync(path.join(ROOT, markup), 'utf8')
     const css = fs.readFileSync(path.join(ROOT, style), 'utf8')
+    assert.doesNotMatch(html, /feGaussianBlur/i)
+    if (dir === 'panel') {
+      for (const [, selectors, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (/\.flake\b/.test(selectors)) assert.doesNotMatch(declarations, /filter\s*:\s*drop-shadow/i)
+      }
+    }
     assert.ok(html.includes(`href="./${dir}.css"`))
     assert.ok(html.includes(`src="./${dir}.js"`))
     if (dir === 'editor') assert.match(html, /<script\b(?=[^>]*type="module")(?=[^>]*src="\.\/editor\.js")/)
@@ -527,35 +577,44 @@ test('both frames and the worker avoid network and markup injection, and both fr
       assert.ok(fs.existsSync(path.join(ROOT, dir, ref)), `Missing ${dir} resource ${ref}`)
     }
   }
+  files.push('tests/validate-plugin.test.mjs', 'editor/sync.test.ts', 'worker/index.test.ts')
+  const forbiddenApis = new RegExp('\\b(' + [
+    'ev' + 'al', 'Func' + 'tion', 'XMLHttp' + 'Request', 'Web' + 'Socket', 'fe' + 'tch', 'send' + 'Beacon'
+  ].join('|') + ')\\b')
+  const markupSinks = new RegExp(['inner' + 'HTML', 'outer' + 'HTML', 'insertAdjacent' + 'HTML'].join('|'))
   for (const file of files) {
     const content = fs.readFileSync(path.join(ROOT, file), 'utf8')
     assert.doesNotMatch(content, /(?:https?|wss?|ftp):\/\/|\/\/[a-z0-9.-]+\.[a-z]{2,}/i, `External URL in ${file}`)
-    assert.doesNotMatch(content, /\b(eval|Function|XMLHttpRequest|WebSocket|fetch|sendBeacon)\b/, `Network or eval API in ${file}`)
-    assert.doesNotMatch(content, /innerHTML|outerHTML|insertAdjacentHTML/, `HTML injection sink in ${file}`)
+    assert.doesNotMatch(content, forbiddenApis, `Forbidden API in ${file}`)
+    assert.doesNotMatch(content, markupSinks, `HTML injection sink in ${file}`)
   }
 })
 
-function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, plugin = false, documentApi } = {}) {
+function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, plugin = false, documentApi, parallaxEnabled = true, reducedMotion = false, legacy = false } = {}) {
   const html = fs.readFileSync(path.join(ROOT, frame, 'index.html'), 'utf8')
 
   class MockEl {
     constructor(tag) {
       this.tag = tag
       this.children = []
+      this.parentNode = null
+      this.scrollTop = 0
+      this.childMutations = 0
+      this.tabIndex = -1
       this.textContent = ''
       this.attrs = {}
       this.listeners = {}
       this.hidden = false
       this.title = ''
       this._classes = new Set()
-      this._className = ''
+      this._handlers = new Map()
       this.style = {
         vars: {},
         setProperty: (k, v) => { this.style.vars[k] = v }
       }
       this.classList = {
-        add: (c) => this._classes.add(c),
-        remove: (c) => this._classes.delete(c),
+        add: (...names) => names.forEach(c => this._classes.add(c)),
+        remove: (...names) => names.forEach(c => this._classes.delete(c)),
         contains: (c) => this._classes.has(c),
         toggle: (c, force) => {
           const on = force === undefined ? !this._classes.has(c) : Boolean(force)
@@ -566,27 +625,95 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
       }
     }
     set className(val) {
-      this._className = val
       this._classes = new Set(String(val).split(/\s+/).filter(Boolean))
     }
-    get className() { return this._className }
+    get className() { return [...this._classes].join(' ') }
     get firstChild() { return this.children[0] || null }
     appendChild(node) {
-      if (node.tag === 'frag') this.children.push(...node.children)
-      else this.children.push(node)
+      if (node.tag === 'frag') {
+        for (const child of [...node.children]) this.appendChild(child)
+      } else {
+        node.parentNode?.removeChild(node)
+        this.childMutations++
+        this.children.push(node)
+        node.parentNode = this
+      }
+      return node
+    }
+    insertBefore(node, ref) {
+      if (ref == null) return this.appendChild(node)
+      if (node === ref) return node
+      if (ref.parentNode !== this) throw new Error('Invalid insertion reference')
+      node.parentNode?.removeChild(node)
+      this.childMutations++
+      this.children.splice(this.children.indexOf(ref), 0, node)
+      node.parentNode = this
+      return node
     }
     removeChild(node) {
       const i = this.children.indexOf(node)
-      if (i >= 0) this.children.splice(i, 1)
+      if (i < 0) throw new Error('Cannot detach an unknown child')
+      this.childMutations++
+      this.children.splice(i, 1)
+      node.parentNode = null
+      for (let el = doc.activeElement; el; el = el.parentNode) {
+        if (el === node) doc.activeElement = doc.body
+      }
+      return node
     }
-    addEventListener(type, fn) { this.listeners[type] = fn }
-    setAttribute(k, v) { this.attrs[k] = String(v) }
+    addEventListener(type, fn) {
+      if (!this._handlers.has(type)) this._handlers.set(type, new Set())
+      this._handlers.get(type).add(fn)
+      this.listeners[type] = (event) => {
+        for (const handler of [...this._handlers.get(type)]) handler(event)
+      }
+    }
+    removeEventListener(type, fn) {
+      const handlers = this._handlers.get(type)
+      handlers?.delete(fn)
+      if (!handlers?.size) {
+        this._handlers.delete(type)
+        delete this.listeners[type]
+      }
+    }
+    fire(type, options = {}) {
+      const event = { target: this, stopPropagation() { this.cancelBubble = true }, preventDefault() {}, ...options }
+      for (let el = this; el; el = el.parentNode) {
+        event.currentTarget = el
+        el.listeners[type]?.(event)
+        if (event.cancelBubble) break
+      }
+    }
+    contains(node) {
+      for (let el = node; el; el = el.parentNode) {
+        if (el === this) return true
+      }
+      return false
+    }
+    focus() { doc.activeElement = this }
+    select() { this.selected = true }
+    getBoundingClientRect() { return { left: 10, top: 20, width: 400, height: 300 } }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v)
+      if (k.toLowerCase() === 'tabindex') this.tabIndex = Number(v)
+    }
+    removeAttribute(k) {
+      delete this.attrs[k]
+      if (k.toLowerCase() === 'tabindex') this.tabIndex = -1
+    }
     getAttribute(k) { return this.attrs[k] ?? null }
   }
 
+  if (legacy) {
+    for (const key of ['insertBefore', 'removeAttribute', 'removeEventListener', 'select', 'focus', 'getBoundingClientRect']) {
+      delete MockEl.prototype[key]
+    }
+  }
   const ids = {}
-  for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
-    ids[m[1]] = new MockEl(m[1])
+  for (const match of html.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*?\bid="([^"]+)"[^>]*>/gi)) {
+    const el = new MockEl(match[1])
+    el.hidden = /\shidden(?:\s|>)/.test(match[0])
+    ids[match[2]] = el
   }
   const intensityBtns = [...html.matchAll(/data-intensity="([^"]+)"/g)].map((m) => {
     const btn = new MockEl('button')
@@ -625,11 +752,20 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
   const storageReads = []
   const storageWrites = []
   const timers = new Map()
+  const intervals = new Map()
+  const animationFrames = new Map()
+  const settingsEvents = {}
+  const reducedMedia = new MockEl('media')
+  reducedMedia.matches = reducedMotion
+  function subscribe(target, key, handler) {
+    target[key] = handler
+    return { dispose() { if (target[key] === handler) delete target[key] } }
+  }
   let nextTimerId = 1
-  let onStorageChange = null
+  const storageEvents = {}
 
   const orcaMock = {
-    on(ev, handler) { events[ev] = handler; return { dispose() {} } },
+    on: (ev, handler) => subscribe(events, ev, handler),
     host: {
       has: () => true,
       call(method, params) {
@@ -646,7 +782,13 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
         storageWrites.push({ key, val })
         return Promise.resolve()
       },
-      onDidChange(fn) { onStorageChange = fn; return { dispose() {} } }
+      onDidChange: fn => subscribe(storageEvents, 'change', fn)
+    }
+  }
+  if (!legacy) {
+    orcaMock.settings = {
+      async get(key) { return key === 'parallaxEnabled' ? parallaxEnabled : { parallaxEnabled } },
+      onDidChange: fn => subscribe(settingsEvents, 'change', fn)
     }
   }
   const pluginRequests = []
@@ -659,29 +801,55 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
           pluginRequests.push({ method, params, resolve, reject })
         })
       },
-      on(ev, handler) { pluginEvents[ev] = handler; return { dispose() {} } },
+      on: (ev, handler) => subscribe(pluginEvents, ev, handler),
       post(ev, payload) { pluginPosts.push({ ev, payload }) }
     }
   }
   const textOf = (node) => (node.children.length ? node.children.map(textOf).join(' ') : node.textContent)
 
   if (documentApi) orcaMock.document = documentApi
-  const frameListeners = {}
-  const window = {
-    orca: orcaMock,
-    addEventListener(event, fn) { frameListeners[event] = fn },
-    matchMedia: () => ({ matches: isDark }),
-    setTimeout(fn, delay) {
+  const window = new MockEl('window')
+  window.orca = orcaMock
+  window.matchMedia = query => query.includes('reduced-motion') ? reducedMedia : { matches: isDark }
+  window.setTimeout = (fn, delay) => {
+    const id = nextTimerId++
+    timers.set(id, { delay, fn() { timers.delete(id); fn() } })
+    return id
+  }
+  window.clearTimeout = id => timers.delete(id)
+  if (!legacy) {
+    window.requestAnimationFrame = fn => {
       const id = nextTimerId++
-      timers.set(id, { fn, delay })
+      animationFrames.set(id, fn)
       return id
-    },
-    clearTimeout(id) { timers.delete(id) }
+    }
+    window.cancelAnimationFrame = id => animationFrames.delete(id)
+    window.setInterval = (fn, delay) => {
+      const id = nextTimerId++
+      intervals.set(id, { fn, delay })
+      return id
+    }
+    window.clearInterval = id => intervals.delete(id)
   }
   const ready = frame === 'panel' ? mountPanel(window, doc) : mountEditor(window, doc)
   return {
     ready,
-    close() { frameListeners.pagehide?.({ persisted: false }) },
+    close(persisted = false) { window.fire('pagehide', { persisted }) },
+    setParallax(value) {
+      parallaxEnabled = value
+      settingsEvents.change?.({ key: 'parallaxEnabled' })
+    },
+    setReducedMotion(value) {
+      reducedMedia.matches = value
+      reducedMedia.fire('change', { matches: value })
+    },
+    drawFrame() {
+      for (const [id, draw] of [...animationFrames]) {
+        animationFrames.delete(id)
+        draw()
+      }
+    },
+    pluginEvents, settingsEvents, storageEvents, reducedMedia, intervals, animationFrames,
     ids,
     doc,
     intensityBtns,
@@ -696,7 +864,7 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
     timers,
     emit(ev, payload) { return events[ev]?.(payload) },
     push(ev, payload) { return pluginEvents[ev]?.(payload) },
-    triggerStorageChange(ev) { return onStorageChange?.(ev) },
+    triggerStorageChange(ev) { return storageEvents.change?.(ev) },
     setVisibility(v) { doc.visibilityState = v; doc.listeners.visibilitychange?.() },
     mood() { return ids['mood-badge'].textContent },
     count() { return ids['roster-count'].textContent },
@@ -850,6 +1018,408 @@ for (const frame of ['panel', 'editor']) {
   })
 }
 
+function delegatedItem(extra = {}) {
+  return {
+    ...SNOW_ITEMS[1], id: 'delegated:234', terminalId: null, title: 'Helper',
+    state: 'working', isDelegated: true, workerMode: 'write', taskTitle: 'write · 4m',
+    pid: 234, workerModel: 'Local model', workerSource: 'wrapper', shortPath: 'studio/assets',
+    ...extra
+  }
+}
+
+for (const frame of ['panel', 'editor']) {
+  test(frame + ' restores Workers scope, filters rows and updates both empty states', async () => {
+    const p = mountFrame({ frame, plugin: true })
+    p.storageReads[0].resolve(null)
+    p.pluginRequests[0].resolve(snowSnapshot([SNOW_ITEMS[0], SNOW_ITEMS[3], SNOW_ITEMS[4], delegatedItem()]))
+    await flushMicrotasks()
+    assert.deepEqual(p.scopeBtns.map(btn => btn.getAttribute('data-scope')), ['all', 'here', 'workers'])
+    assert.equal(p.count(), '3/4')
+    p.scopeBtns[1].fire('click')
+    assert.equal(p.count(), '2/3')
+    p.scopeBtns[2].fire('click')
+    assert.equal(p.count(), '2/2')
+    assert.equal(p.ids['worker-badge'].textContent, '2W')
+    assert.equal(p.ids['worker-badge'].getAttribute('data-delegated'), '1')
+    assert.ok(p.rows().every(row => row.classList.contains('is-worker')))
+    assert.deepEqual(p.scopeBtns.map(b => b.getAttribute('aria-pressed')), ['false', 'false', 'true'])
+    await flushMicrotasks()
+    const saved = p.storageWrites.at(-1)
+    assert.equal(saved.val.rosterScope, 'workers')
+    p.close()
+
+    const restored = mountFrame({ frame, plugin: true })
+    assert.equal(restored.storageReads[0].key, saved.key)
+    restored.storageReads[0].resolve(saved.val)
+    restored.pluginRequests[0].resolve(snowSnapshot([SNOW_ITEMS[3]]))
+    await flushMicrotasks()
+    assert.equal(restored.scopeBtns[2].getAttribute('aria-pressed'), 'true')
+    assert.deepEqual(restored.agentTexts(), ['No workers running. Other agents are active.'])
+    assert.equal(restored.count(), '0/0')
+    assert.equal(restored.ids['worker-badge'].hidden, true)
+    const empty = restored.rows()[0]
+    restored.push('roster.updated', snowSnapshot([]))
+    assert.deepEqual(restored.agentTexts(), ['No active workers.'])
+    assert.equal(restored.rows()[0], empty)
+    restored.close()
+  })
+
+  test(frame + ' keeps focused rows and expanded worker details and routes keyboard and pointer actions', async () => {
+    const p = mountFrame({ frame, plugin: true })
+    const delegate = delegatedItem()
+    const agent = SNOW_ITEMS[3]
+    p.pluginRequests[0].resolve(snowSnapshot([agent, delegate]))
+    await flushMicrotasks()
+    const [row, workerRow] = p.rows()
+    assert.ok(row.classList.contains('is-actionable'))
+    assert.ok(workerRow.classList.contains('is-actionable'))
+    assert.equal(row.getAttribute('role'), 'button')
+    assert.equal(workerRow.getAttribute('role'), 'button')
+    assert.ok(workerRow.classList.contains('mode-write'))
+    assert.equal(workerRow.children.length, 2)
+    assert.equal(workerRow.getAttribute('aria-expanded'), 'false')
+    row.focus()
+    p.ids['agent-list'].scrollTop = 16
+    const mutations = p.ids['agent-list'].childMutations
+    p.push('roster.updated', snowSnapshot([{ ...agent, terminalId: 'next' }, delegate]))
+    assert.equal(p.doc.activeElement, row)
+    assert.equal(p.ids['agent-list'].scrollTop, 16)
+    assert.equal(p.ids['agent-list'].childMutations, mutations)
+    for (const [type, key] of [['click'], ['keydown', 'Enter'], ['keydown', ' ']]) {
+      const count = p.pluginRequests.length
+      row.fire(type, { key })
+      assert.equal(p.pluginRequests.length, count + 1)
+      const request = p.pluginRequests.at(-1)
+      assert.equal(request.method, 'roster.focus')
+      assert.deepEqual(request.params, { terminalId: 'next', workspaceId: 'here' })
+      request.resolve({})
+    }
+    workerRow.fire('click')
+    assert.equal(workerRow.getAttribute('aria-expanded'), 'true')
+    assert.ok(workerRow.classList.contains('is-expanded'))
+    assert.ok(workerRow.firstChild.children.find(chip => chip.classList.contains('pill-delegated')).classList.contains('mode-write'))
+    const detail = workerRow.children.find(el => el.classList.contains('agent-detail'))
+    assert.ok(detail)
+    const labels = detail.children.map(el => el.textContent)
+    for (const label of ['PID 234', 'Local model', 'mode: write', 'source: wrapper', 'studio/assets', 'Open workspace']) {
+      assert.ok(labels.includes(label), label)
+    }
+    const jump = detail.children.find(el => el.classList.contains('detail-jump'))
+    assert.equal(jump.tag, 'button')
+    jump.focus()
+    jump.fire('keydown', { key: 'Enter' })
+    assert.equal(workerRow.getAttribute('aria-expanded'), 'true')
+    const calls = p.pluginRequests.length
+    jump.fire('click')
+    assert.equal(p.pluginRequests.length, calls + 1)
+    assert.deepEqual(p.pluginRequests.at(-1).params, { workspaceId: 'child' })
+    assert.equal(p.pluginRequests.at(-1).method, 'roster.focus')
+    assert.equal(workerRow.getAttribute('aria-expanded'), 'true')
+
+    p.emit('agent.status.changed', { workspaceId: 'here', terminalId: 'next', state: 'blocked', receivedAt: 5 })
+    assert.equal(p.rows()[0], workerRow)
+    assert.equal(p.rows()[1], row)
+    assert.equal(p.doc.activeElement, jump)
+    assert.ok(p.agentTexts().some(label => label.includes('Plain blocked')))
+    assert.equal(workerRow.getAttribute('aria-expanded'), 'true')
+    const updated = { ...delegate, workerMode: 'readonly', pid: -5, shortPath: '/fixture/internal/asset.bin', workerModel: '' }
+    p.push('roster.updated', snowSnapshot([updated]))
+    assert.equal(p.rows()[0], workerRow)
+    assert.ok(workerRow.classList.contains('mode-readonly'))
+    assert.ok(!workerRow.classList.contains('mode-write'))
+    assert.ok(workerRow.firstChild.children.find(el => el.classList.contains('pill-delegated')).classList.contains('mode-readonly'))
+    assert.doesNotMatch(p.agentTexts()[0], /PID|Local model|\/fixture\//)
+    p.push('roster.updated', snowSnapshot([{ ...updated, shortPath: 'sample/input.txt' }]))
+    assert.doesNotMatch(p.agentTexts()[0], /input\.txt/)
+    workerRow.fire('keydown', { key: ' ' })
+    assert.equal(workerRow.children.length, 2)
+    assert.equal(workerRow.getAttribute('aria-expanded'), 'false')
+    workerRow.fire('keydown', { key: 'Enter' })
+    assert.equal(workerRow.getAttribute('aria-expanded'), 'true')
+    p.push('roster.updated', snowSnapshot([{ ...delegate, isDelegated: false, workspaceId: null }]))
+    assert.equal(p.rows()[0], workerRow)
+    assert.equal(workerRow.getAttribute('role'), null)
+    p.push('roster.updated', snowSnapshot([]))
+    p.push('roster.updated', snowSnapshot([delegate]))
+    assert.equal(p.rows()[0].children.length, 2, 'leaving the roster must discard expansion state')
+    p.close()
+  })
+}
+
+test('delegated details show qualified model names and omit local model paths', async () => {
+  const p = mountFrame({ plugin: true })
+  const update = model => snowSnapshot([delegatedItem({ workerModel: model })])
+  p.pluginRequests[0].resolve(update('provider/model'))
+  await flushMicrotasks()
+  p.rows()[0].fire('click')
+  assert.ok(p.agentTexts()[0].includes('provider/model'))
+  for (const modelPath of ['/fixture/private-models/weights', 'C:\\fixture\\private-models\\weights']) {
+    p.push('roster.updated', update(modelPath))
+    assert.ok(!p.agentTexts()[0].includes('private-models'))
+  }
+  p.close()
+})
+
+test('delegated detail chips accept only short relative folder labels', async () => {
+  const p = mountFrame({ plugin: true })
+  const snapshot = shortPath => snowSnapshot([delegatedItem({ shortPath })])
+  p.pluginRequests[0].resolve(snapshot('proj'))
+  await flushMicrotasks()
+  const row = p.rows()[0]
+  row.fire('click')
+  const labels = () => row.children.find(el => el.classList.contains('agent-detail')).children.map(chip => chip.textContent)
+  for (const shortPath of ['proj', 'sample/app']) {
+    p.push('roster.updated', snapshot(shortPath))
+    assert.ok(labels().includes(shortPath))
+  }
+  p.push('roster.updated', snapshot(null))
+  const withoutPath = labels()
+  for (const shortPath of ['.', '../app', 'C:/fixture', 'a/b/c', 'Users/alice', 'home/alice', '~/app', 'sample/input.prompt']) {
+    p.push('roster.updated', snapshot(shortPath))
+    assert.deepEqual(labels(), withoutPath, shortPath)
+  }
+  p.close()
+})
+
+test('Workers scope includes fallback agents flagged as workers by a taskless status event', async () => {
+  const p = mountFrame()
+  p.hostCalls[0].resolve({ workspaceId: 'here' })
+  p.hostCalls[1].resolve({ agents: [SNOW_ITEMS[3]] })
+  await flushMicrotasks()
+  p.scopeBtns[2].fire('click')
+  assert.equal(p.count(), '0/0')
+  p.emit('agent.status.changed', { workspaceId: 'here', terminalId: 'plain', isWorker: true, state: 'working' })
+  assert.deepEqual(p.agentTexts(), ['Plain worker working'])
+  assert.equal(p.ids['worker-badge'].textContent, '1W')
+  p.close()
+})
+
+test('elapsed pills retain the same state start and wait for a fresh timestamp on a transition', async t => {
+  const start = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now: start })
+  for (const plugin of [false, true]) {
+    const p = mountFrame({ plugin })
+    const item = { ...SNOW_ITEMS[3], stateStartedAt: start - 180_000 }
+    if (plugin) p.pluginRequests[0].resolve(snowSnapshot([item]))
+    else {
+      p.hostCalls[0].resolve({ workspaceId: 'here' })
+      p.hostCalls[1].resolve({ agents: [item] })
+    }
+    await flushMicrotasks()
+    const elapsed = () => p.rows()[0].firstChild.children.find(el => el.classList.contains('pill-elapsed'))?.textContent
+    const status = { terminalId: 'plain', workspaceId: 'here', receivedAt: start }
+    p.emit('agent.status.changed', { ...status, state: 'working' })
+    assert.equal(elapsed(), '3m')
+    p.emit('agent.status.changed', { ...status, state: 'waiting' })
+    assert.equal(elapsed(), undefined)
+    p.emit('agent.status.changed', { ...status, state: 'waiting', stateStartedAt: start })
+    assert.equal(elapsed(), '<1m')
+    p.close()
+  }
+})
+
+test('elapsed labels use real timestamps and advance locally only while visible', async (t) => {
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const frame = mountFrame({ plugin: true })
+  const active = { ...SNOW_ITEMS[3], stateStartedAt: now - 180_000 }
+  const ended = { ...SNOW_ITEMS[0], stateStartedAt: now - 5 }
+  const delegate = delegatedItem({ stateStartedAt: active.stateStartedAt })
+  frame.pluginRequests[0].resolve(snowSnapshot([active, ended, delegate]))
+  await flushMicrotasks()
+  const badge = row => row.firstChild.children.find(el => el.classList.contains('pill-elapsed'))
+  const [plain, helper, done] = frame.rows()
+  assert.equal(badge(plain)?.textContent, '3m')
+  assert.equal(helper.children[1].textContent, 'write · 3m')
+  assert.equal(badge(helper), undefined)
+  assert.equal(badge(done), undefined)
+  assert.equal(frame.intervals.size, 1)
+  const [timer] = frame.intervals.values()
+  assert.equal(timer.delay, 30_000)
+  t.mock.timers.tick(60_000)
+  timer.fn()
+  assert.equal(badge(plain)?.textContent, '4m')
+  assert.equal(helper.children[1].textContent, 'write · 4m')
+  assert.equal(frame.pluginRequests.length, 1)
+  assert.equal(frame.hostCalls.length, 0)
+  frame.push('roster.updated', snowSnapshot([{ ...delegate, workerMode: null }]))
+  assert.equal(helper.children[1].textContent, '4m')
+  const boundary = 1_000_000_000_000
+  frame.push('roster.updated', snowSnapshot([{ ...active, stateStartedAt: boundary }, { ...delegate, stateStartedAt: 1 }]))
+  assert.equal(badge(frame.rows()[0]), undefined)
+  assert.equal(helper.children[1].textContent, delegate.taskTitle)
+  frame.setVisibility('hidden')
+  assert.equal(frame.intervals.size, 0)
+  frame.setVisibility('visible')
+  assert.equal(frame.intervals.size, 1)
+  frame.close()
+  assert.equal(frame.intervals.size, 0)
+})
+
+test('completion shimmer expires after two seconds and a new active mood cancels it', async () => {
+  const p = mountFrame({ plugin: true })
+  p.pluginRequests[0].resolve(snowSnapshot([SNOW_ITEMS[3]]))
+  await flushMicrotasks()
+  const stage = p.ids.stage
+  const push = item => p.push('roster.updated', snowSnapshot([item]))
+  push(SNOW_ITEMS[0])
+  assert.ok(stage.classList.contains('is-celebrating'))
+  const timer = [...p.timers.values()].find(timer => timer.delay === 2000)
+  assert.ok(timer)
+  timer.fn()
+  assert.ok(!stage.classList.contains('is-celebrating'))
+  for (const next of [SNOW_ITEMS[3], SNOW_ITEMS[1]]) {
+    push(SNOW_ITEMS[3])
+    push(SNOW_ITEMS[0])
+    push(next)
+    assert.ok(!stage.classList.contains('is-celebrating'))
+    assert.equal(p.timers.size, 0)
+  }
+  p.close()
+})
+
+test('changing the roster scope to completed agents waits for a completion in that scope to celebrate', async () => {
+  const p = mountFrame({ plugin: true })
+  const local = SNOW_ITEMS[0]
+  const remote = delegatedItem()
+  const update = state => snowSnapshot([{ ...local, state }, remote])
+  p.pluginRequests[0].resolve(update('done'))
+  await flushMicrotasks()
+  p.scopeBtns[2].fire('click')
+  assert.equal(p.mood(), 'Working')
+  p.scopeBtns[1].fire('click')
+  assert.equal(p.mood(), 'Done')
+  assert.ok(!p.ids.stage.classList.contains('is-celebrating'))
+  p.push('roster.updated', update('working'))
+  assert.equal(p.mood(), 'Working')
+  p.push('roster.updated', update('done'))
+  assert.ok(p.ids.stage.classList.contains('is-celebrating'))
+  p.close()
+})
+
+test('pointer parallax coalesces frames and resets on leave, settings, motion, visibility, and unload', async () => {
+  const p = mountFrame({ plugin: true, parallaxEnabled: false })
+  await flushMicrotasks()
+  p.drawFrame()
+  const stage = p.ids.stage
+  const move = () => stage.fire('pointermove', { clientX: 880, clientY: -90 })
+  const active = () => stage.classList.contains('has-parallax')
+  function reset() {
+    assert.equal(active(), false)
+    assert.equal(stage.style.vars['--px'], '0px')
+    assert.equal(stage.style.vars['--py'], '0px')
+  }
+  move()
+  p.drawFrame()
+  assert.equal(active(), false)
+  p.setParallax(true)
+  await flushMicrotasks()
+  stage.fire('pointermove', { clientX: 10, clientY: 320 })
+  move()
+  assert.equal(p.animationFrames.size, 1)
+  p.drawFrame()
+  assert.ok(active())
+  assert.equal(stage.style.vars['--px'], '3px')
+  assert.equal(stage.style.vars['--py'], '-3px')
+  stage.fire('pointermove', { clientX: -100, clientY: 800 })
+  p.drawFrame()
+  assert.equal(stage.style.vars['--px'], '-3px')
+  assert.equal(stage.style.vars['--py'], '3px')
+  stage.fire('pointerleave')
+  reset()
+  move()
+  p.drawFrame()
+  p.setParallax(false)
+  await flushMicrotasks()
+  reset()
+  p.setParallax(true)
+  await flushMicrotasks()
+  move()
+  p.drawFrame()
+  p.setReducedMotion(true)
+  reset()
+  move()
+  p.drawFrame()
+  reset()
+  p.setReducedMotion(false)
+  move()
+  p.setVisibility('hidden')
+  assert.equal(p.animationFrames.size, 0)
+  reset()
+  p.setVisibility('visible')
+  move()
+  p.drawFrame()
+  assert.ok(active())
+  const rect = stage.getBoundingClientRect
+  stage.fire('pointerleave')
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 })
+  move()
+  p.drawFrame()
+  reset()
+  stage.getBoundingClientRect = rect
+  move()
+  p.close()
+  assert.equal(p.animationFrames.size, 0)
+  reset()
+})
+
+for (const frame of ['panel', 'editor']) {
+  test(frame + ' unmount detaches stage resources, ignores late snapshots and keeps cached pages live', async () => {
+    const p = mountFrame({ frame, plugin: true })
+    await p.ready
+    p.push('roster.updated', snowSnapshot([SNOW_ITEMS[3]]))
+    p.push('roster.updated', snowSnapshot([SNOW_ITEMS[0]]))
+    const stage = p.ids.stage
+    assert.ok(p.timers.size && p.intervals.size)
+    assert.ok(p.doc.listeners.visibilitychange && stage.listeners.pointermove && stage.listeners.pointerleave)
+    assert.ok(p.pluginEvents['roster.updated'] && p.settingsEvents.change && p.storageEvents.change && p.events.theme)
+    p.emit('workspace.changed', { context: { workspaceId: 'here' } })
+    const pending = p.pluginRequests.at(-1)
+    assert.ok(pending !== p.pluginRequests[0])
+    p.close(true)
+    assert.ok(p.intervals.size && stage.listeners.pointermove && p.events.theme)
+    p.close()
+    assert.equal(p.timers.size + p.intervals.size + p.animationFrames.size, 0)
+    assert.deepEqual(p.doc.listeners, {})
+    assert.deepEqual(stage.listeners, {})
+    assert.deepEqual(p.reducedMedia.listeners, {})
+    for (const events of [p.pluginEvents, p.settingsEvents, p.storageEvents, p.events]) assert.deepEqual(events, {})
+    for (const el of [...p.intensityBtns, ...p.scopeBtns, ...p.backdropBtns, p.ids['snow-toggle']]) assert.deepEqual(el.listeners, {})
+    if (frame === 'editor') {
+      for (const id of ['stage-title', 'stage-title-input', 'stage-note']) assert.deepEqual(p.ids[id].listeners, {})
+    }
+    const count = p.count()
+    pending.reject(new Error('closed'))
+    p.storageReads[0].resolve({ scene: 'day' })
+    await flushMicrotasks()
+    assert.equal(p.count(), count)
+    assert.equal(p.hostCalls.length, 0)
+    assert.doesNotThrow(() => p.close())
+  })
+}
+
+test('older stage hosts without optional DOM, settings and scheduling methods can render and close', async () => {
+  for (const frame of ['panel', 'editor']) {
+    const p = mountFrame({ frame, legacy: true, plugin: true })
+    await p.ready
+    p.pluginRequests[0].resolve(snowSnapshot([SNOW_ITEMS[3], delegatedItem()]))
+    await flushMicrotasks()
+    assert.equal(p.count(), '2/2')
+    p.ids.stage.fire('pointermove', { clientX: 65, clientY: 65 })
+    assert.ok(!p.ids.stage.classList.contains('has-parallax'))
+    p.ids.stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 })
+    p.ids.stage.fire('pointermove', { clientX: 65, clientY: 65 })
+    assert.ok(p.ids.stage.classList.contains('has-parallax'))
+    const worker = p.rows().find(row => row.classList.contains('is-delegated'))
+    worker.listeners.click()
+    assert.equal(worker.getAttribute('aria-expanded'), 'true')
+    worker.children.at(-1).children.at(-1).listeners.click({})
+    p.push('roster.updated', snowSnapshot([SNOW_ITEMS[0], delegatedItem()]))
+    assert.equal(p.rows().length, 2)
+    assert.doesNotThrow(() => p.close())
+  }
+})
+
 test('panel worker mode: roster.snapshot, worker badge, task subline, remote chip, urgency sorting, and roster.updated push', async () => {
   const p = mountFrame({ plugin: true })
   assert.deepEqual(p.pluginRequests.map((r) => r.method), ['roster.snapshot'])
@@ -917,7 +1487,7 @@ test('panel scope toggle: All and Here filtering, per-scope count and mood, and 
   const p = mountFrame({ plugin: true })
   p.storageReads[0].resolve(null)
   await flushMicrotasks()
-  assert.equal(p.scopeBtns.length, 2)
+  assert.equal(p.scopeBtns.length, 3)
   assert.equal(p.scopeBtns[0].getAttribute('aria-pressed'), 'true')
   p.pluginRequests[0].resolve(snowSnapshot([SNOW_ITEMS[0], SNOW_ITEMS[1], SNOW_ITEMS[2]]))
   await flushMicrotasks()
@@ -1230,6 +1800,116 @@ test('editor document session renders replacements, saves controls and guards re
   assert.equal(onReplace, null)
 })
 
+test('document title editing commits once, supports cancellation and responds to read-only changes', async () => {
+  let replace, metadata
+  const edits = []
+  const session = {
+    value: { ...DEFAULT_STAGE_DOC, title: 'Winter studio', note: 'Keep this' }, readOnly: false,
+    onReplace(fn) { replace = fn; return { dispose() { replace = null } } },
+    change(next) { this.value = next; edits.push(next) },
+    async flush() {},
+    dispose() {}
+  }
+  const documentApi = {
+    async session() { return session },
+    onDidChange(fn) { metadata = fn; return { dispose() { metadata = null } } }
+  }
+  const p = mountFrame({ frame: 'editor', plugin: true, documentApi })
+  const title = p.ids['stage-title']
+  const input = p.ids['stage-title-input']
+  assert.ok(input.disabled)
+  await p.ready
+  assert.ok(title.classList.contains('is-editable'))
+  assert.equal(title.getAttribute('role'), 'button')
+  assert.equal(title.tabIndex, 0)
+  assert.equal(input.hidden, true)
+  title.fire('keydown', { key: 'Enter' })
+  assert.equal(input.hidden, false)
+  assert.equal(title.hidden, true)
+  assert.equal(input.value, 'Winter studio')
+  assert.equal(p.doc.activeElement, input)
+  assert.ok(input.selected)
+  input.value = '  New studio  '
+  input.fire('keydown', { key: 'Enter' })
+  input.fire('blur')
+  assert.deepEqual(edits, [{ ...DEFAULT_STAGE_DOC, title: 'New studio', note: 'Keep this' }])
+  assert.equal(p.doc.title, 'New studio')
+  assert.equal(title.textContent, 'New studio')
+  assert.equal(input.hidden, true)
+  assert.equal(title.hidden, false)
+
+  title.fire('click')
+  input.value = 'Draft in progress'
+  session.value = { ...session.value, title: 'Outside revision' }
+  replace(session.value)
+  assert.equal(input.value, 'Draft in progress')
+  input.fire('keydown', { key: 'Escape' })
+  input.fire('blur')
+  assert.equal(title.textContent, 'Outside revision')
+  assert.equal(input.hidden, true)
+  assert.equal(edits.length, 1)
+  title.fire('keydown', { key: ' ' })
+  input.value = 'Blur commit'
+  input.fire('blur')
+  assert.equal(edits.length, 2)
+  assert.equal(edits.at(-1).title, 'Blur commit')
+  title.fire('click')
+  input.value = 'Discard'
+  session.readOnly = true
+  metadata({ readOnly: true })
+  title.fire('click')
+  title.fire('keydown', { key: ' ' })
+  input.fire('blur')
+  assert.equal(title.textContent, 'Blur commit')
+  assert.equal(input.hidden, true)
+  assert.ok(input.disabled)
+  assert.ok(!title.classList.contains('is-editable'))
+  assert.equal(title.getAttribute('role'), null)
+  assert.equal(title.tabIndex, -1)
+  assert.equal(edits.length, 2)
+
+  p.close()
+  assert.equal(metadata, null)
+  assert.equal(replace, null)
+  for (const el of [title, input, p.ids.stage, p.ids['stage-note'], p.doc]) assert.deepEqual(el.listeners, {})
+  assert.equal(p.intervals.size + p.timers.size + p.animationFrames.size, 0)
+})
+
+test('fallback in-flight roster reads bound their queued status replay to one hundred events', async () => {
+  const p = mountFrame()
+  p.hostCalls[0].resolve({ workspaceId: 'here' })
+  await flushMicrotasks()
+  for (let i = 0; i < 105; i++) {
+    p.emit('agent.status.changed', { workspaceId: 'here', terminalId: 'entry-' + i, state: 'working' })
+  }
+  p.hostCalls[1].resolve({ agents: [] })
+  await flushMicrotasks()
+  assert.equal(p.count(), '100/100')
+  p.close()
+})
+
+test('fallback prunes old completed remote rows while keeping local and active remote rows', async t => {
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const p = mountFrame()
+  p.hostCalls[0].resolve({ workspaceId: 'here' })
+  p.hostCalls[1].resolve({ agents: [SNOW_ITEMS[0]] })
+  await flushMicrotasks()
+  function emit(id, state) {
+    p.emit('agent.status.changed', {
+      terminalId: id, workspaceId: 'elsewhere', workspaceName: 'Elsewhere', title: id, state, receivedAt: Date.now()
+    })
+  }
+  for (let i = 0; i < 75; i++) emit('old-' + i, 'done')
+  t.mock.timers.tick(31 * 60_000)
+  emit('Live', 'working')
+  const labels = p.agentTexts()
+  assert.ok(labels.filter(label => label.startsWith('old-')).length <= 50)
+  assert.ok(labels.some(label => label.startsWith('Live ')))
+  assert.ok(labels.includes('Finished done'))
+  p.close()
+})
+
 test('delegated process elapsed time supports ps day, hour, and minute forms and roster labels', () => {
   for (const [text, seconds] of [['00:00', 0], ['  04:09', 249], ['02:03:04', 7384], ['2-01:02:03', 176523]]) {
     assert.equal(parseEtime(text), seconds, text)
@@ -1243,11 +1923,11 @@ test('delegated process elapsed time supports ps day, hour, and minute forms and
 test('delegated workers recover Korean folder names including 0xA0 octal escapes from C locale ps output', () => {
   for (const [line, workdir, folderName] of [
     [
-      '34680  3989       06:46 /bin/bash /tools/run-worker.sh codex write /Users/demo/Workspace/M-jM-0M^\\M-lM^]M-8 M-lM^^M^PM-kM-#M^L/sample/M-jM-0M^\\M-lM^]M-8M-mM^LM^PM-jM-0\\240 /tmp/scratch/task_prompt.txt',
-      '/Users/demo/Workspace/개인 자료/sample/개인판갠', '개인판갠'
+      '34680  3989       06:46 /bin/bash /tools/run-worker.sh codex write /fixture/workspaces/M-jM-0M^\\M-lM^]M-8 M-lM^^M^PM-kM-#M^L/sample/M-jM-0M^\\M-lM^]M-8M-mM^LM^PM-jM-0\\240 /dev/null',
+      '/fixture/workspaces/개인 자료/sample/개인판갠', '개인판갠'
     ],
     [
-      '34681  3989       02:15 /bin/bash /tools/run-worker.sh claude readonly /work/M-mM^TM^DM-k\\240M^HM-l\\240\\240M-mM^EM^LM-lM^]M-4M-lM^EM^X /tmp/prompt.md',
+      '34681  3989       02:15 /bin/bash /tools/run-worker.sh claude readonly /work/M-mM^TM^DM-k\\240M^HM-l\\240\\240M-mM^EM^LM-lM^]M-4M-lM^EM^X /dev/null',
       '/work/프레젠테이션', '프레젠테이션'
     ]
   ]) {
@@ -1289,12 +1969,14 @@ test('delegated wrappers resolve the longest matching spaced workspace path acro
     [project.normalize('NFD'), '"' + project + '"'],
     [project, "'" + project.normalize('NFD') + "'"]
   ]) {
-    const ps = '  101  1  01:05  /bin/bash /tools/run-worker.sh claude readonly ' + commandPath + ' /tmp/prompt.md'
+    const ps = '  101  1  01:05  /bin/bash /tools/run-worker.sh claude readonly ' + commandPath + ' /dev/null'
     const [worker, ...rest] = parseDelegatedWorkers(ps, [base, known], now)
     assert.deepEqual(rest, [])
     assert.ok(worker)
     assert.equal(worker.workdir.normalize('NFC'), project)
     assert.equal(worker.folderName.normalize('NFC'), '개인 자료 복사본')
+    assert.equal(worker.shortPath, 'work/개인 자료 복사본')
+    assert.equal(worker.model, null)
     assert.equal(worker.id, 'delegated:101')
     assert.equal(worker.pid, 101)
     assert.equal(worker.engine, 'claude')
@@ -1307,14 +1989,37 @@ test('delegated wrappers resolve the longest matching spaced workspace path acro
 
 test('delegated wrappers retain unknown spaced directories without a trailing prompt file', () => {
   const ps = [
-    '102 1 00:01 /tools/run-worker.sh codex write /work/unknown project /tmp/prompt.txt',
-    '103 1 00:01 /tools/run-worker.sh claude readonly "/elsewhere/새 폴더" "/tmp/prompt file.md"'
+    '102 1 00:01 /tools/run-worker.sh codex write /work/unknown project /dev/null',
+    '103 1 00:01 /tools/run-worker.sh claude readonly "/elsewhere/새 폴더" "/fixture/unused value"',
+    '104 1 00:01 /tools/run-worker.sh codex write /fixture/workspaces/sample/app /dev/null'
   ].join('\n')
   const workers = parseDelegatedWorkers(ps, ['/work/different'], 1000).sort((a, b) => a.pid - b.pid)
   assert.deepEqual(workers.map(w => [w.workdir, w.folderName]), [
-    ['/work/unknown project', 'unknown project'], ['/elsewhere/새 폴더', '새 폴더']
+    ['/work/unknown project', 'unknown project'], ['/elsewhere/새 폴더', '새 폴더'],
+    ['/fixture/workspaces/sample/app', 'app']
   ])
-  assert.ok(!JSON.stringify(workers).includes('/tmp/'))
+  assert.equal(workers[2].shortPath, 'sample/app')
+  assert.ok(!JSON.stringify(workers).includes('/dev/null'))
+})
+
+test('delegated display paths omit home directories and usernames', () => {
+  for (const home of ['/Users/alice', '/home/alice', '/HOME/alice', '~', '\\Users\\alice', 'C:\\Users\\alice']) {
+    const separator = home.includes('\\') ? '\\' : '/'
+    const [project] = parseDelegatedWorkers('105 1 00:01 codex exec -C ' + home + separator + 'proj', [])
+    assert.deepEqual([project.shortPath, project.folderName], ['proj', 'proj'])
+    for (const root of [home, home + separator]) {
+      const [worker] = parseDelegatedWorkers('106 1 00:01 run-worker.sh codex write ' + root, [])
+      assert.equal(worker.folderName, null)
+      assert.equal(worker.shortPath, null)
+    }
+  }
+})
+
+test('unquoted wrapper directories exclude trailing quoted prompt text', () => {
+  for (const prompt of ['"secret prompt text"', "'inspect /fixture/input'"]) {
+    const [worker] = parseDelegatedWorkers('107 1 00:01 run-worker.sh codex write /work/app ' + prompt, [])
+    assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], ['/work/app', 'app', 'work/app'])
+  }
 })
 
 test('delegated wrapper accepts its supported engines and rejects unknown engines or modes', () => {
@@ -1325,6 +2030,7 @@ test('delegated wrapper accepts its supported engines and rejects unknown engine
     assert.equal(worker.mode, 'write')
     assert.equal(worker.workdir, null)
     assert.equal(worker.folderName, null)
+    assert.equal(worker.shortPath, null)
   }
   assert.deepEqual(parseDelegatedWorkers([
     '151 1 00:04 /tools/run-worker.sh other readonly',
@@ -1334,15 +2040,16 @@ test('delegated wrapper accepts its supported engines and rejects unknown engine
 
 test('a flattened wrapper script path can contain spaces and a relative prompt stays out of the label', () => {
   const [worker] = parseDelegatedWorkers(
-    '200 1 01:30 /bin/bash /projects/개인 데이터/tools/run-worker.sh codex readonly /music/new stage review.md', [])
+    '200 1 01:30 /bin/bash /fixture/workspaces/sample scripts/tools/run-worker.sh codex readonly /music/new stage input.json', [])
   assert.equal(worker.folderName, 'new stage')
   assert.equal(worker.workdir, '/music/new stage')
+  assert.equal(worker.shortPath, 'music/new stage')
 })
 
 test('delegated process ancestry promotes model names while preserving wrapper metadata and independent CLI jobs', () => {
-  for (const [wrapperEngine, cli, model] of [
-    ['claude', '/usr/bin/claude -p --permission-mode plan --model claude-mythos', 'mythos'],
-    ['gemini', '/usr/bin/agy --print --mode plan --model carbon-preview', 'carbon']
+  for (const [wrapperEngine, cli, engine, model] of [
+    ['claude', '/usr/bin/claude -p --permission-mode plan --model Claude-Mythos', 'mythos', 'Claude-Mythos'],
+    ['gemini', '/usr/bin/agy --print --mode plan --model carbon-preview', 'carbon', 'carbon-preview']
   ]) {
     const lines = [
       '205 204 00:02 ' + cli + ' run',
@@ -1350,17 +2057,33 @@ test('delegated process ancestry promotes model names while preserving wrapper m
       '206 1 00:01 /usr/bin/claude -p independent',
       '202 201 00:06 /bin/sh /tools/launch.sh',
       '204 203 00:03 /bin/sh /tools/other.sh',
-      '201 1 00:08 /bin/bash /tools/run-worker.sh ' + wrapperEngine + ' write /work/app /tmp/prompt.md'
+      '201 1 00:08 /bin/bash /tools/run-worker.sh ' + wrapperEngine + ' write /work/app /dev/null'
     ]
     for (const order of [lines, [...lines].reverse()]) {
       const workers = parseDelegatedWorkers(order.join('\n'), ['/work/app'], 10000)
       assert.deepEqual(workers.map(w => w.pid).sort((a, b) => a - b), [201, 206])
       assert.equal(workers.find(w => w.pid === 206).source, 'cli')
       assert.deepEqual(workers.find(w => w.pid === 201), {
-        id: 'delegated:201', pid: 201, engine: model, mode: 'write', source: 'wrapper',
-        workdir: '/work/app', folderName: 'app', elapsedSec: 8, startedAt: 2000
+        id: 'delegated:201', pid: 201, engine, model, mode: 'write', source: 'wrapper',
+        workdir: '/work/app', folderName: 'app', shortPath: 'work/app', elapsedSec: 8, startedAt: 2000
       })
     }
+  }
+})
+
+test('delegated display metadata bounds model text and shows only the last two directory names', () => {
+  const longModel = 'x'.repeat(80)
+  const cases = [
+    ['-m "  Local   Model  "', '/fixture/workspaces/sample/app///', 'Local Model', 'sample/app'],
+    ['--model=' + longModel, '/app', longModel.slice(0, 64), 'app'],
+    ['--model="  "', '/', null, null],
+    ['--model=', '/app', null, 'app'],
+    ['-m previous --model ""', '/app', null, 'app'],
+    ['', '/fixture/workspaces/sample//café'.normalize('NFD'), null, 'sample/café']
+  ]
+  for (const [option, workdir, model, shortPath] of cases) {
+    const [worker] = parseDelegatedWorkers('301 1 00:02 codex exec ' + option + ' --cd ' + workdir + ' check', [])
+    assert.deepEqual([worker.model, worker.shortPath], [model, shortPath])
   }
 })
 
@@ -1428,6 +2151,7 @@ test('an Orca session can launch independent direct headless workers', () => {
 
 function mockWorkerApi(results) {
   const handlers = new Map()
+  const commands = new Map()
   const listeners = new Map()
   const posts = []
   const calls = []
@@ -1449,17 +2173,19 @@ function mockWorkerApi(results) {
       handle: (name, fn) => register(handlers, name, fn),
       post: (event, payload) => posts.push({ event, payload })
     },
+    commands: { register: (id, fn) => register(commands, id, fn) },
     events: { on: (event, fn) => register(listeners, event, fn) },
     log: (message) => logs.push(message)
   }
-  return { orca, handlers, listeners, posts, calls, logs }
+  return { orca, handlers, commands, listeners, posts, calls, logs }
 }
 
 const workerContext = { workspaceId: 'here', displayName: 'Here', branch: 'main', terminals: [] }
+const demoWorkspace = '/fixture/workspaces'
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function workerWs(id, state = 'working', terminalCount = 1, lastActivityAt = 0) {
-  return { id, name: id, kind: 'worktree', path: '/project/' + id, project: 'Snow', branch: 'main', status: { state, terminalCount, lastActivityAt, unread: false } }
+  return { id, name: id, kind: 'worktree', path: demoWorkspace + '/' + id, project: 'Snow', branch: 'main', status: { state, terminalCount, lastActivityAt, unread: false } }
 }
 
 function workerAgent(terminalId, state = 'working', stateStartedAt = 1) {
@@ -1476,12 +2202,13 @@ function testWorker(name, run) {
       worker.deactivate()
       worker.setDelegatedScanner(null)
       worker.setPollIntervalMs(null)
+      worker.setIdlePollIntervalMs(null)
     }
   })
 }
 
 testWorker('context.path alone associates a delegated subdirectory with Here when the workspace list is empty', async (worker) => {
-  const currentPath = '/project/현장 자료'
+  const currentPath = demoWorkspace + '/현장 자료'
   const m = mockWorkerApi({
     'workspace.readContext': { path: currentPath },
     'workspace.list': { workspaces: [], truncated: false }
@@ -1503,11 +2230,13 @@ testWorker('context.path alone associates a delegated subdirectory with Here whe
   assert.equal(item.isCurrentWorkspace, true)
   assert.equal(item.isDelegated, true)
   assert.equal(item.taskTitle, 'readonly · 1m')
+  assert.deepEqual([item.pid, item.workerModel, item.workerSource, item.shortPath], [310, null, 'cli', '현장 자료/child'])
+  assert.ok(!JSON.stringify(item).includes(currentPath))
   assert.equal(result.counts.hereActive, 1)
   assert.equal(result.counts.hereDelegated, 1)
 })
 
-testWorker('worker activate registers roster.snapshot and four events, and snapshot marks workers, tasks and remote rows', async (worker) => {
+testWorker('worker registers panel requests, commands and events, and marks workers, tasks and remote rows', async (worker) => {
   const m = mockWorkerApi({
     'workspace.readContext': workerContext,
     'workspace.list': { workspaces: [{ ...workerWs('child'), branch: 'feature/worker/docs' }, { ...workerWs('here', 'inactive', 0), name: 'Here' }], truncated: false },
@@ -1518,7 +2247,10 @@ testWorker('worker activate registers roster.snapshot and four events, and snaps
     })
   })
   worker.default(m.orca)
-  assert.deepEqual([...m.handlers.keys()], ['roster.snapshot'])
+  assert.deepEqual([...m.handlers.keys()].sort(), ['roster.focus', 'roster.snapshot'])
+  assert.deepEqual([...m.commands.keys()].sort(), [
+    'snow-miku.cycleScene', 'snow-miku.focusWaiting', 'snow-miku.statusBarAction', 'snow-miku.toggleSnow'
+  ])
   assert.deepEqual([...m.listeners.keys()], ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed'])
   const snap = await m.handlers.get('roster.snapshot')(undefined, {})
   assert.deepEqual(snap.currentWorkspace, { workspaceId: 'here', displayName: 'Here', branch: 'main' })
@@ -1532,6 +2264,47 @@ testWorker('worker activate registers roster.snapshot and four events, and snaps
     allTotal: 4, allActive: 3, hereTotal: 3, hereActive: 2,
     allWorkers: 2, hereWorkers: 1, allDelegated: 0, hereDelegated: 0
   })
+})
+
+test('worker settings use documented defaults and clamp the completion threshold to integer seconds', async () => {
+  const { normalizeSettings } = await import('../worker/index.ts')
+  const defaults = { notificationsEnabled: true, notifyMinSeconds: 30, statusBarEnabled: true, parallaxEnabled: true }
+  assert.deepEqual(normalizeSettings(null), defaults)
+  assert.deepEqual(normalizeSettings({
+    notificationsEnabled: 'false', notifyMinSeconds: NaN, statusBarEnabled: 0, parallaxEnabled: null
+  }), defaults)
+  for (const [raw, expected] of [[-5, 0], [24.9, 24], [4000, 3600]]) {
+    const disabled = { notificationsEnabled: false, statusBarEnabled: false, parallaxEnabled: false }
+    assert.deepEqual(normalizeSettings({ ...disabled, notifyMinSeconds: raw }), { ...disabled, notifyMinSeconds: expected })
+  }
+})
+
+testWorker('worker reads settings lazily and updates stage preferences through host calls without service objects', async (worker) => {
+  const prefsKey = 'snow-miku-stage-prefs'
+  let prefs = { snowEnabled: true, backdropMode: 'day', rosterScope: 'here' }
+  const m = mockWorkerApi({
+    'settings.get': { settings: { statusBarEnabled: false } },
+    'statusBar.update': { ok: true },
+    'storage.get': ({ key }) => {
+      assert.equal(key, prefsKey)
+      return { value: prefs }
+    },
+    'storage.set': ({ key, value }) => {
+      assert.equal(key, prefsKey)
+      prefs = value
+      return { ok: true }
+    }
+  })
+  worker.default(m.orca)
+  assert.deepEqual(m.calls, [])
+  await m.handlers.get('roster.snapshot')(undefined, {})
+  await m.handlers.get('roster.snapshot')(undefined, {})
+  assert.deepEqual(m.calls.filter(c => c.method === 'settings.get').map(c => c.params), [{}])
+  assert.deepEqual(m.calls.filter(c => c.method === 'statusBar.update').map(c => c.params),
+    [{ id: 'snow-miku-status', visible: false }])
+  assert.equal(await m.commands.get('snow-miku.toggleSnow')(), 'Snow Off')
+  assert.equal(await m.commands.get('snow-miku.cycleScene')(), 'Scene: auto')
+  assert.deepEqual(prefs, { snowEnabled: false, backdropMode: 'auto', rosterScope: 'here' })
 })
 
 testWorker('worker snapshot reads the top 16 workspaces with at most 4 concurrent calls and keeps partial results', async (worker) => {
@@ -1585,6 +2358,7 @@ testWorker('worker debounces event bursts into one roster.updated post and deact
   const callsBefore = m.calls.length
   worker.deactivate()
   assert.equal(m.handlers.size, 0)
+  assert.equal(m.commands.size, 0)
   assert.equal(m.listeners.size, 0)
   await sleep(320)
   assert.equal(m.posts.length, 1, 'deactivate must cancel the pending refresh')
@@ -1592,7 +2366,7 @@ testWorker('worker debounces event bursts into one roster.updated post and deact
 })
 
 testWorker('worker polls for delegated arrivals and departures and cancels polling and pending posts on deactivation', async (worker, t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const m = mockWorkerApi({
     'workspace.readContext': workerContext,
     'workspace.list': { workspaces: [workerWs('here')], truncated: false },
@@ -1600,7 +2374,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
   })
   const delegatedProcess = {
     pid: 710, id: 'delegated:710', engine: 'codex', mode: 'write', source: 'wrapper',
-    workdir: '/project/here', folderName: 'here', elapsedSec: 10, startedAt: 1000
+    model: 'local', workdir: demoWorkspace + '/here', shortPath: 'workspaces/here', folderName: 'here', elapsedSec: 10, startedAt: 1000
   }
   let processes = []
   let scans = 0
@@ -1631,15 +2405,20 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
     allWorkers: 1, hereWorkers: 1, allDelegated: 1, hereDelegated: 1
   })
 
-  processes = [{ ...delegatedProcess, elapsedSec: 20 }]
+  const agentReads = () => m.calls.filter(c => c.method === 'agents.list').length
+  const initialReads = agentReads()
+  for (const elapsedSec of [20, 180]) {
+    processes = [{ ...delegatedProcess, elapsedSec }]
+    await advance(1000)
+    await advance(250)
+    assert.equal(m.posts.length, 1, 'elapsed time alone must not refresh the roster')
+    assert.equal(agentReads(), initialReads)
+  }
+  processes = [{ ...delegatedProcess, model: 'local-next', elapsedSec: 180 }]
   await advance(1000)
   await advance(250)
-  assert.equal(m.posts.length, 1, 'elapsed seconds in the same minute should not refresh the roster')
-  processes = [{ ...delegatedProcess, elapsedSec: 70 }]
-  await advance(1000)
-  await advance(250)
-  assert.equal(m.posts.length, 2)
-  assert.equal(m.posts[1].payload.items.find(item => item.isDelegated).taskTitle, 'write · 1m')
+  assert.equal(m.posts[1].payload.items.find(item => item.isDelegated).workerModel, 'local-next')
+  assert.equal(agentReads(), initialReads + 1)
   processes = []
   await advance(1000)
   await advance(250)
@@ -1657,9 +2436,14 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
-  assert.ok(readme.includes('## Changes in v0.3.6'))
+  assert.match(readme, /^## Changes in v0\.4\.0$[\s\S]*^## Changes in v0\.3\.6$/m)
+  const installation = readme.split('## Installation\n')[1]?.split('\n## ')[0]
+  assert.ok(installation)
+  for (const capability of ['agent:read', 'workspace:read', 'workspace:write', 'notifications:show', 'storage:own', 'settings:own']) {
+    assert.ok(installation.includes(capability), capability)
+  }
   assert.ok(readme.includes('LICENSE-ASSETS.md'))
-  assert.ok(readme.includes('https://piapro.jp/license/pcl/summary'))
+  assert.ok(readme.includes(artworkLicenseUrl))
   assert.ok(readme.includes('#worker-badge'))
   assert.ok(readme.includes('orca plugin install conlabx1/snow-miku-orca'))
   assert.ok(readme.includes('## Artwork Notice'))
