@@ -8,6 +8,8 @@
   --hud-muted: #d2e3ee;
   --hud-border: var(--orca-border, rgba(143, 211, 244, 0.28));
   --pill-bg: rgba(255, 255, 255, 0.1);
+  --delegated-ink: #ceeaff;
+  --delegated-edge: #78c7dd;
   --seg-on-bg: #39c5bb;
   --seg-on-fg: #062421;
   --ring-fallback: #39c5bb;
@@ -24,6 +26,8 @@ body.theme-light {
   --hud-muted: #2d495d;
   --hud-border: var(--orca-border, rgba(16, 36, 58, 0.16));
   --pill-bg: rgba(16, 36, 58, 0.07);
+  --delegated-ink: #204f69;
+  --delegated-edge: #41819b;
   --seg-on-bg: #127c75;
   --seg-on-fg: #ffffff;
   --ring-fallback: #0b6b64;
@@ -31,6 +35,7 @@ body.theme-light {
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0;
@@ -396,6 +401,7 @@ html, body {
 }
 
 .agent-row.is-worker { border-left-color: rgba(122, 111, 208, 0.75); }
+.agent-row.is-delegated { border-left-color: var(--delegated-edge); }
 .agent-row.is-remote { opacity: 0.8; }
 .agent-row.is-remote .agent-name { font-style: italic; }
 
@@ -429,10 +435,38 @@ html, body {
   font-weight: 600;
 }
 
-body.theme-light .agent-row .pill-worker {
+:where(body.theme-light) .agent-row .pill-worker {
   color: #33298f;
   background: linear-gradient(90deg, rgba(18, 124, 117, 0.12), rgba(90, 78, 190, 0.16));
   border-color: rgba(90, 78, 190, 0.55);
+}
+
+.pill-workers, .agent-row .pill-delegated {
+  color: var(--delegated-ink);
+  background: linear-gradient(110deg, rgb(86 202 220 / 22%), rgb(157 142 216 / 18%));
+  border-color: var(--delegated-edge);
+  font-weight: 600;
+}
+
+.pill-workers {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px;
+  font-variant-numeric: tabular-nums;
+}
+.pill-workers::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--delegated-edge);
+  animation: worker-pulse 2.4s ease-in-out infinite;
+}
+@keyframes worker-pulse {
+  0%, 100% { opacity: .55; }
+  50% { opacity: 1; }
 }
 
 .agent-row .pill-ws {
@@ -510,6 +544,10 @@ button:focus-visible {
 
 @media (max-width: 320px) {
   #hud { left: 6px; right: 6px; padding: 5px 6px; }
+  .hud-row { gap: 4px; }
+  .hud-name { flex-basis: 0; }
+  .hud-row .pill { padding-inline: 4px; }
+  .hud-row .pill-branch { max-width: 22%; }
   .pill { max-width: 34%; }
   .chip, .seg { padding: 1px 5px; }
   .pill-count { padding: 1px 5px; }
@@ -517,12 +555,12 @@ button:focus-visible {
   .agent-row { padding-left: 4px; }
 }
 
-.is-paused *, .is-paused::after, .is-paused::before {
+.is-paused *, .is-paused::after, .is-paused::before, .is-paused .pill-workers::before {
   animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .flake, .glyph, .ribbon, .celestial-twinkle, .celestial-halo, #stage::after {
+  .flake, .glyph, .ribbon, .celestial-twinkle, .celestial-halo, #stage::after, .pill-workers::before {
     animation: none !important;
   }
   .flake, .glyph { top: var(--rest-y, 20%); }

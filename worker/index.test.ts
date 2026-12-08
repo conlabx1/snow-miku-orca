@@ -1,11 +1,35 @@
-import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import { assert, hostError, mockHost, mountWorker, test as registerTest } from 'orca/testing'
 import * as main from './index'
+import type { DelegatedWorker } from './delegated.ts'
 
 type Snapshot = Awaited<ReturnType<typeof main.buildRosterSnapshot>>
 type Worker = Awaited<ReturnType<typeof mountWorker>>
 type Api = Parameters<typeof main.buildRosterSnapshot>[0]
 const context = { workspaceId: 'here', displayName: 'Here', branch: 'main', terminals: [] }
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
+function test(name: string, run: () => Promise<void>) {
+  return registerTest(name, async () => {
+    main.setDelegatedScanner(() => [])
+    try {
+      await run()
+    } finally {
+      main.setDelegatedScanner(null)
+      main.setPollIntervalMs(null)
+    }
+  })
+}
+
+function delegated(pid: number, workdir: string | null): DelegatedWorker {
+  return { id: 'delegated:' + pid, pid, workdir, folderName: workdir?.split('/').pop() ?? null,
+    engine: 'mythos', mode: 'readonly', source: 'wrapper', elapsedSec: 149, startedAt: 123 }
+}
+
+async function waitUntil(condition: () => boolean) {
+  const end = Date.now() + 3000
+  while (!condition() && Date.now() < end) await delay(10)
+  assert.ok(condition(), 'expected polling transition was not observed')
+}
 
 function workspace(id: string, state = 'working', terminalCount = 1, lastActivityAt = 0) {
   return {
@@ -58,7 +82,8 @@ test('snapshot identifies the current workspace, dispatched tasks and agents in 
     assert.equal(result.items[2].isWorker, true)
     assert.equal(result.items[2].isCurrentWorkspace, false)
     assert.equal(result.items[2].taskTitle, null)
-    assert.deepEqual(result.counts, { allTotal: 6, allActive: 5, hereTotal: 4, hereActive: 3 })
+    assert.deepEqual(result.counts, { allTotal: 6, allActive: 5, hereTotal: 4, hereActive: 3,
+      allWorkers: 3, hereWorkers: 1, allDelegated: 0, hereDelegated: 0 })
     assert.deepEqual(worker.refusals, [])
   } finally {
     await worker.deactivate()
@@ -262,6 +287,126 @@ test('a cancelled panel read stops before retrying unsupported parameters', asyn
     assert.deepEqual(worker.posts, [])
     assert.deepEqual(worker.refusals, [])
   } finally {
+    await worker.deactivate()
+  }
+})
+
+test('delegated rows match the deepest workspace across Unicode forms and count only active workers', async () => {
+  const parent = '/projects/개인 데이터'
+  const here = parent + '/music'
+  const host = mockHost({ results: {
+    'workspace.readContext': context,
+    'workspace.list': { workspaces: [
+      { ...workspace('remote', 'inactive', 0), path: parent },
+      { ...workspace('here'), name: ' Studio ', path: here.normalize('NFD') }
+    ], truncated: false },
+    'agents.list': { agents: [
+      { ...agent('native'), task: { title: 'Native task' } },
+      { ...agent('finished', 'done'), task: { title: 'Finished task' } }
+    ] }
+  } })
+  let scannedPaths: string[] = []
+  main.setDelegatedScanner(paths => {
+    scannedPaths = paths
+    return [
+      delegated(10, here + '/stage'), delegated(11, parent + '/mix'),
+      delegated(12, parent + '-other'), { ...delegated(13, null), mode: null }
+    ]
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    const result = await snapshot(worker)
+    assert.deepEqual(scannedPaths.map(path => path.normalize('NFC')).sort(), [parent, here].sort())
+    const byId = new Map(result.items.map(item => [item.id, item]))
+    assert.deepEqual(byId.get('delegated:10'), {
+      id: 'delegated:10', agent: 'mythos', title: 'mythos', state: 'working', stateStartedAt: 123,
+      terminalId: null, sessionId: null, isWorker: true, isDelegated: true, workerMode: 'readonly',
+      taskTitle: 'readonly · 2m', workspaceId: 'here', workspaceName: 'Studio', project: 'Snow',
+      branch: 'main', isCurrentWorkspace: true
+    })
+    assert.equal(byId.get('delegated:11')?.workspaceId, 'remote')
+    assert.equal(byId.get('delegated:12')?.workspaceId, null)
+    assert.equal(byId.get('delegated:12')?.workspaceName, '개인 데이터-other')
+    assert.equal(byId.get('delegated:13')?.isCurrentWorkspace, true)
+    assert.equal(byId.get('delegated:13')?.taskTitle, '2m')
+    assert.deepEqual(result.counts, { allTotal: 6, allActive: 5, hereTotal: 4, hereActive: 3,
+      allWorkers: 5, hereWorkers: 3, allDelegated: 4, hereDelegated: 2 })
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('scanner failures preserve Orca agents and scanner cancellation propagates', async () => {
+  const host = mockHost({ results: {
+    'workspace.readContext': context, 'workspace.list': { workspaces: [], truncated: false },
+    'agents.list': { agents: [agent('native')] }
+  } })
+  const worker = await mountWorker(main, { host })
+  try {
+    main.setDelegatedScanner(() => { throw new Error('local process list unavailable') })
+    assert.deepEqual((await snapshot(worker)).items.map(item => item.id), ['here:native'])
+    main.setDelegatedScanner(async () => { throw hostError('cancelled') })
+    await assert.rejects(snapshot(worker))
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('polling posts worker starts, elapsed minutes and exits, then aborts and releases the interval', async () => {
+  const host = mockHost({ results: {
+    'workspace.readContext': context,
+    'workspace.list': { workspaces: [workspace('here')], truncated: false },
+    'agents.list': { agents: [] }
+  } })
+  let rows: DelegatedWorker[] = []
+  let scans = 0
+  main.setPollIntervalMs(15)
+  let lastPaths: string[] = []
+  main.setDelegatedScanner(paths => {
+    scans++
+    lastPaths = paths
+    return rows
+  })
+  const worker = await mountWorker(main, { host })
+  let release: (() => void) | undefined
+  try {
+    await snapshot(worker)
+    rows = [delegated(41, '/project/here')]
+    await waitUntil(() => worker.posts.length === 1)
+    const first = (worker.posts[0].payload as Snapshot).items[0]
+    assert.equal(first.taskTitle, 'readonly · 2m')
+    assert.equal(first.workspaceId, 'here')
+    rows = [{ ...rows[0], elapsedSec: 179 }]
+    const before = scans
+    await waitUntil(() => scans >= before + 3)
+    assert.deepEqual(lastPaths, ['/project/here'])
+    assert.equal(host.callsOf('workspace.list').length, 2)
+    rows = [{ ...rows[0], elapsedSec: 180 }]
+    await waitUntil(() => worker.posts.length === 2)
+    assert.equal((worker.posts[1].payload as Snapshot).items[0].taskTitle, 'readonly · 3m')
+    rows = []
+    await waitUntil(() => worker.posts.length === 3)
+    assert.deepEqual((worker.posts[2].payload as Snapshot).items, [])
+    assert.ok(worker.posts.every(post => post.event === 'roster.updated'))
+
+    let pending: AbortSignal | undefined
+    main.setDelegatedScanner((_paths, signal) => new Promise(resolve => {
+      scans++
+      pending = signal
+      release = () => resolve([delegated(42, null)])
+    }))
+    await waitUntil(() => Boolean(pending))
+    const finalScans = scans
+    await delay(60)
+    assert.equal(scans, finalScans)
+    main.deactivate()
+    assert.ok(pending?.aborted)
+    release?.()
+    await delay(300)
+    assert.equal(scans, finalScans)
+    assert.equal(worker.posts.length, 3)
+  } finally {
+    release?.()
     await worker.deactivate()
   }
 })

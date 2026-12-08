@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { parseDelegatedWorkers, parseEtime, formatElapsed } from '../worker/delegated.ts'
 import { mountPanel } from '../panel/panel.js'
 import { mountEditor } from '../editor/editor.js'
 import { DEFAULT_STAGE_DOC, normalizeStageDoc, decodeStageDoc, encodeStageDoc, mergeStageDoc } from '../editor/sync.js'
@@ -163,7 +164,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.3.2')
+  assert.equal(manifest.version, '0.3.3')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
     ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed']
@@ -495,7 +496,7 @@ test('icon theme maps only to existing safe SVG files', () => {
 })
 
 test('both frames and the worker avoid network and markup injection, and both frames support motion pauses', () => {
-  const scripts = ['worker/index.ts', 'editor/sync.js', ...filesUnder('shared').filter((rel) => rel.endsWith('.js'))]
+  const scripts = ['worker/index.ts', 'worker/delegated.ts', 'editor/sync.js', ...filesUnder('shared').filter((rel) => rel.endsWith('.js'))]
   const files = [...scripts]
   for (const dir of ['panel', 'editor']) {
     const markup = path.join(dir, 'index.html')
@@ -786,6 +787,55 @@ const SNOW_ITEMS = [
 
 function snowSnapshot(items = SNOW_ITEMS) {
   return { updatedAt: 1, currentWorkspace: { workspaceId: 'here', displayName: 'Here', branch: 'main' }, items, truncated: false }
+}
+
+for (const frame of ['panel', 'editor']) {
+  test(frame + ' shows scoped active worker counts and delegated rows', async () => {
+    const p = mountFrame({ frame, plugin: true })
+    await p.ready
+    const remote = {
+      ...SNOW_ITEMS[1], id: 'delegated:123', terminalId: null, title: 'mythos', state: 'working',
+      isDelegated: true, workerMode: 'readonly', taskTitle: 'readonly · 3m'
+    }
+    const finished = { ...SNOW_ITEMS[0], isWorker: true, isDelegated: true }
+    p.pluginRequests[0].resolve(snowSnapshot([remote, finished, SNOW_ITEMS[3], SNOW_ITEMS[4]]))
+    await flushMicrotasks()
+    const badge = p.ids['worker-badge']
+    function checkBadge(workers, delegated, title) {
+      assert.equal(badge.hidden, workers === 0)
+      assert.equal(badge.textContent, workers ? workers + 'W' : '')
+      assert.equal(badge.getAttribute('data-workers'), String(workers))
+      assert.equal(badge.getAttribute('data-delegated'), String(delegated))
+      assert.equal(badge.title, title)
+    }
+    checkBadge(2, 1, '2 active workers (1 delegated)')
+    assert.equal(p.count(), '3/4')
+    const row = p.rows().find(li => li.classList.contains('is-remote'))
+    assert.ok(row.classList.contains('is-worker') && row.classList.contains('is-delegated'))
+    const [main, subtitle] = row.children
+    assert.deepEqual(main.children.map(el => el.textContent), ['mythos', 'delegated', 'child-wt', 'working'])
+    assert.ok(main.children[1].classList.contains('pill-delegated'))
+    assert.ok(main.children[1].classList.contains('pill-worker'))
+    assert.equal(subtitle.className, 'agent-task')
+    assert.equal(subtitle.textContent, remote.taskTitle)
+    assert.equal(subtitle.title, remote.taskTitle)
+
+    p.scopeBtns[1].listeners.click()
+    checkBadge(1, 0, '1 active worker (0 delegated)')
+    assert.equal(p.count(), '2/3')
+    assert.ok(p.agentTexts().includes('Job worker working Review icons'))
+    assert.ok(!p.rows().some(li => li.classList.contains('is-remote')))
+    p.push('roster.updated', snowSnapshot([remote, finished]))
+    checkBadge(0, 0, '')
+    assert.equal(p.count(), '0/1')
+    assert.equal(p.mood(), 'Done')
+    p.scopeBtns[0].listeners.click()
+    checkBadge(1, 1, '1 active worker (1 delegated)')
+    p.push('roster.updated', snowSnapshot([]))
+    checkBadge(0, 0, '')
+    assert.equal(p.count(), '0/0')
+    p.close()
+  })
 }
 
 test('panel worker mode: roster.snapshot, worker badge, task subline, remote chip, urgency sorting, and roster.updated push', async () => {
@@ -1168,6 +1218,162 @@ test('editor document session renders replacements, saves controls and guards re
   assert.equal(onReplace, null)
 })
 
+test('delegated process elapsed time supports ps day, hour, and minute forms and roster labels', () => {
+  for (const [text, seconds] of [['00:00', 0], ['  04:09', 249], ['02:03:04', 7384], ['2-01:02:03', 176523]]) {
+    assert.equal(parseEtime(text), seconds, text)
+  }
+  for (const invalid of ['', 'unknown', '00:60', '02:60:00', '1-24:00:00']) assert.equal(parseEtime(invalid), 0, invalid)
+  for (const [seconds, label] of [[0, '<1m'], [59, '<1m'], [60, '1m'], [3599, '59m'], [3600, '1h 0m'], [7261, '2h 1m']]) {
+    assert.equal(formatElapsed(seconds), label, String(seconds))
+  }
+})
+
+test('delegated wrappers resolve the longest matching spaced workspace path across Unicode forms', () => {
+  const base = '/work/개인 자료'
+  const project = base + ' 복사본'
+  const now = 100000
+  for (const [known, commandPath] of [
+    [project, project.normalize('NFD')],
+    [project.normalize('NFD'), '"' + project + '"'],
+    [project, "'" + project.normalize('NFD') + "'"]
+  ]) {
+    const ps = '  101  1  01:05  /bin/bash /tools/run-worker.sh claude readonly ' + commandPath + ' /tmp/prompt.md'
+    const [worker, ...rest] = parseDelegatedWorkers(ps, [base, known], now)
+    assert.deepEqual(rest, [])
+    assert.ok(worker)
+    assert.equal(worker.workdir.normalize('NFC'), project)
+    assert.equal(worker.folderName.normalize('NFC'), '개인 자료 복사본')
+    assert.equal(worker.id, 'delegated:101')
+    assert.equal(worker.pid, 101)
+    assert.equal(worker.engine, 'claude')
+    assert.equal(worker.mode, 'readonly')
+    assert.equal(worker.source, 'wrapper')
+    assert.equal(worker.elapsedSec, 65)
+    assert.equal(worker.startedAt, 35000)
+  }
+})
+
+test('delegated wrappers retain unknown spaced directories without a trailing prompt file', () => {
+  const ps = [
+    '102 1 00:01 /tools/run-worker.sh codex write /work/unknown project /tmp/prompt.txt',
+    '103 1 00:01 /tools/run-worker.sh claude readonly "/elsewhere/새 폴더" "/tmp/prompt file.md"'
+  ].join('\n')
+  const workers = parseDelegatedWorkers(ps, ['/work/different'], 1000).sort((a, b) => a.pid - b.pid)
+  assert.deepEqual(workers.map(w => [w.workdir, w.folderName]), [
+    ['/work/unknown project', 'unknown project'], ['/elsewhere/새 폴더', '새 폴더']
+  ])
+  assert.ok(!JSON.stringify(workers).includes('/tmp/'))
+})
+
+test('delegated wrapper accepts its supported engines and rejects unknown engines or modes', () => {
+  const engines = ['codex', 'claude', 'mythos', 'carbon', 'gemini', 'opencode', 'aider', 'amp']
+  for (const engine of engines) {
+    const [worker] = parseDelegatedWorkers('150 1 00:04 /tools/run-worker.sh ' + engine + ' write', [], 10000)
+    assert.equal(worker.engine, engine)
+    assert.equal(worker.mode, 'write')
+    assert.equal(worker.workdir, null)
+    assert.equal(worker.folderName, null)
+  }
+  assert.deepEqual(parseDelegatedWorkers([
+    '151 1 00:04 /tools/run-worker.sh other readonly',
+    '152 1 00:04 /tools/run-worker.sh claude invalid'
+  ].join('\n'), []), [])
+})
+
+test('a flattened wrapper script path can contain spaces and a relative prompt stays out of the label', () => {
+  const [worker] = parseDelegatedWorkers(
+    '200 1 01:30 /bin/bash /projects/개인 데이터/tools/run-worker.sh codex readonly /music/new stage review.md', [])
+  assert.equal(worker.folderName, 'new stage')
+  assert.equal(worker.workdir, '/music/new stage')
+})
+
+test('delegated process ancestry promotes model names while preserving wrapper metadata and independent CLI jobs', () => {
+  for (const [wrapperEngine, cli, model] of [
+    ['claude', '/usr/bin/claude -p --permission-mode plan --model claude-mythos', 'mythos'],
+    ['gemini', '/usr/bin/agy --print --mode plan --model carbon-preview', 'carbon']
+  ]) {
+    const lines = [
+      '205 204 00:02 ' + cli + ' run',
+      '203 202 00:04 /usr/bin/codex exec --sandbox read-only --cd /work/child job',
+      '206 1 00:01 /usr/bin/claude -p independent',
+      '202 201 00:06 /bin/sh /tools/launch.sh',
+      '204 203 00:03 /bin/sh /tools/other.sh',
+      '201 1 00:08 /bin/bash /tools/run-worker.sh ' + wrapperEngine + ' write /work/app /tmp/prompt.md'
+    ]
+    for (const order of [lines, [...lines].reverse()]) {
+      const workers = parseDelegatedWorkers(order.join('\n'), ['/work/app'], 10000)
+      assert.deepEqual(workers.map(w => w.pid).sort((a, b) => a - b), [201, 206])
+      assert.equal(workers.find(w => w.pid === 206).source, 'cli')
+      assert.deepEqual(workers.find(w => w.pid === 201), {
+        id: 'delegated:201', pid: 201, engine: model, mode: 'write', source: 'wrapper',
+        workdir: '/work/app', folderName: 'app', elapsedSec: 8, startedAt: 2000
+      })
+    }
+  }
+})
+
+test('headless Codex, Claude, and AGY workers identify engines, modes, and working directories', () => {
+  const cases = [
+    ['/opt/bin/codex exec --sandbox read-only --cd /work/app check', 'codex', 'readonly', '/work/app'],
+    ['/opt/bin/codex exec -C "/work/space app" --sandbox=workspace-write edit', 'codex', 'write', '/work/space app'],
+    ['/opt/bin/codex exec -s danger-full-access --cd=/work/space app check', 'codex', 'write', '/work/space app'],
+    ['/opt/bin/codex exec -C /work/space app/src --sandbox read-only check', 'codex', 'readonly', '/work/space app/src'],
+    ['/opt/bin/codex exec summarize', 'codex', null, null],
+    ['/opt/bin/claude -p --model claude-mythos --permission-mode plan summarize', 'mythos', 'readonly', null],
+    ['/opt/bin/claude -p "review this" --model mythos --permission-mode plan', 'mythos', 'readonly', null],
+    ['/opt/bin/claude -p review these files --model mythos --permission-mode plan', 'mythos', 'readonly', null],
+    ['/opt/bin/claude -p "describe --model mythos" -- --permission-mode plan', 'claude', null, null],
+    ['/opt/bin/claude --print --permission-mode=acceptEdits draft', 'claude', 'write', null],
+    ['/opt/bin/claude -p --permission-mode bypassPermissions draft', 'claude', 'write', null],
+    ['/opt/bin/claude -p --permission-mode dontAsk draft', 'claude', 'write', null],
+    ['/opt/bin/claude -p --input-format stream-json --output-format stream-json', 'claude', null, null],
+    ['/opt/bin/agy -p --model carbon --mode plan inspect', 'carbon', 'readonly', null],
+    ['/opt/bin/agy -p task --model carbon --mode accept-edits', 'carbon', 'write', null],
+    ['/opt/bin/agy --print --mode=accept-edits draft', 'agy', 'write', null]
+  ]
+  for (const [command, engine, mode, workdir] of cases) {
+    const result = parseDelegatedWorkers('310 1 00:08 ' + command, ['/work/app', '/work/space app'], 10000)
+    assert.equal(result.length, 1, command)
+    const w = result[0]
+    assert.deepEqual([w.source, w.engine, w.mode, w.workdir], ['cli', engine, mode, workdir], command)
+  }
+})
+
+test('delegated detection excludes managed, interactive, selftest, application, and unrelated processes', () => {
+  const ps = [
+    'PID PPID ELAPSED COMMAND',
+    '400 1 00:08 /usr/bin/orca-provider-exec codex exec --sandbox workspace-write task',
+    '401 1 00:08 /Applications/Example.app/Contents/MacOS/claude -p task',
+    '402 1 00:08 /usr/bin/claude --input-format stream-json --output-format stream-json',
+    '403 1 00:08 /usr/bin/claude',
+    '404 1 00:08 /usr/bin/codex resume session',
+    '405 1 00:08 /usr/bin/agy --model carbon',
+    '406 1 00:08 /bin/bash /tools/run-worker.sh --selftest',
+    '407 1 00:08 /usr/bin/rg codex exec file.txt',
+    '408 1 00:08 /usr/bin/python unrelated.py --example /tools/run-worker.sh codex write',
+    '409 1 00:08 /usr/bin/codex app-server',
+    '410 400 00:07 /bin/sh /tools/launch.sh',
+    '411 410 00:06 /opt/bin/codex exec managed',
+    '412 1 00:07 /tools/run-worker.sh codex write --selftest',
+    '413 1 00:07 /Applications/Orca.app/Contents/Frameworks/Electron Helper --utility-sub-type=codex exec',
+    '414 1 00:07 /opt/bin/claude_worker_mcp -p task',
+    'not a ps row'
+  ].join('\n')
+  assert.deepEqual(parseDelegatedWorkers(ps, [], 10000), [])
+})
+
+test('an Orca session can launch independent direct headless workers', () => {
+  for (const session of ['claude --input-format stream-json', 'claude -p --input-format stream-json']) {
+    const ps = [
+      '500 1 01:00 orca-provider-exec ' + session,
+      '501 500 01:00 /opt/bin/' + session,
+      '502 501 00:03 /bin/sh',
+      '503 502 00:02 /opt/bin/codex exec --sandbox read-only check'
+    ].join('\n')
+    assert.deepEqual(parseDelegatedWorkers(ps, []).map(w => [w.pid, w.mode]), [[503, 'readonly']])
+  }
+})
+
 function mockWorkerApi(results) {
   const handlers = new Map()
   const listeners = new Map()
@@ -1208,8 +1414,48 @@ function workerAgent(terminalId, state = 'working', stateStartedAt = 1) {
   return { terminalId, title: terminalId, agent: 'codex', state, stateStartedAt }
 }
 
-test('worker activate registers roster.snapshot and four events, and snapshot marks workers, tasks and remote rows', async () => {
-  const worker = await import('../worker/index.ts')
+function testWorker(name, run) {
+  test(name, async (t) => {
+    const worker = await import('../worker/index.ts')
+    worker.setDelegatedScanner(() => [])
+    try {
+      await run(worker, t)
+    } finally {
+      worker.deactivate()
+      worker.setDelegatedScanner(null)
+      worker.setPollIntervalMs(null)
+    }
+  })
+}
+
+testWorker('context.path alone associates a delegated subdirectory with Here when the workspace list is empty', async (worker) => {
+  const currentPath = '/project/현장 자료'
+  const m = mockWorkerApi({
+    'workspace.readContext': { path: currentPath },
+    'workspace.list': { workspaces: [], truncated: false }
+  })
+  let knownPaths
+  worker.setDelegatedScanner(paths => {
+    knownPaths = paths
+    return parseDelegatedWorkers(
+      '310 1 01:10 /opt/bin/codex exec --sandbox read-only --cd "' + currentPath.normalize('NFD') + '/child" build',
+      paths,
+      100000
+    )
+  })
+  const result = await worker.buildRosterSnapshot(m.orca)
+  assert.deepEqual(knownPaths, [currentPath])
+  assert.equal(result.items.length, 1)
+  const [item] = result.items
+  assert.equal(item.id, 'delegated:310')
+  assert.equal(item.isCurrentWorkspace, true)
+  assert.equal(item.isDelegated, true)
+  assert.equal(item.taskTitle, 'readonly · 1m')
+  assert.equal(result.counts.hereActive, 1)
+  assert.equal(result.counts.hereDelegated, 1)
+})
+
+testWorker('worker activate registers roster.snapshot and four events, and snapshot marks workers, tasks and remote rows', async (worker) => {
   const m = mockWorkerApi({
     'workspace.readContext': workerContext,
     'workspace.list': { workspaces: [{ ...workerWs('child'), branch: 'feature/worker/docs' }, { ...workerWs('here', 'inactive', 0), name: 'Here' }], truncated: false },
@@ -1220,25 +1466,23 @@ test('worker activate registers roster.snapshot and four events, and snapshot ma
     })
   })
   worker.default(m.orca)
-  try {
-    assert.deepEqual([...m.handlers.keys()], ['roster.snapshot'])
-    assert.deepEqual([...m.listeners.keys()], ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed'])
-    const snap = await m.handlers.get('roster.snapshot')(undefined, {})
-    assert.deepEqual(snap.currentWorkspace, { workspaceId: 'here', displayName: 'Here', branch: 'main' })
-    assert.deepEqual(snap.items.map((i) => i.id), ['here:job', 'here:local', 'child:approval', 'here:finished'])
-    assert.equal(snap.items[0].taskTitle, 'Review icons')
-    assert.equal(snap.items[0].isWorker, true)
-    assert.equal(snap.items[1].isWorker, false)
-    assert.equal(snap.items[2].isCurrentWorkspace, false)
-    assert.equal(snap.items[2].isWorker, true)
-    assert.deepEqual(snap.counts, { allTotal: 4, allActive: 3, hereTotal: 3, hereActive: 2 })
-  } finally {
-    worker.deactivate()
-  }
+  assert.deepEqual([...m.handlers.keys()], ['roster.snapshot'])
+  assert.deepEqual([...m.listeners.keys()], ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed'])
+  const snap = await m.handlers.get('roster.snapshot')(undefined, {})
+  assert.deepEqual(snap.currentWorkspace, { workspaceId: 'here', displayName: 'Here', branch: 'main' })
+  assert.deepEqual(snap.items.map((i) => i.id), ['here:job', 'here:local', 'child:approval', 'here:finished'])
+  assert.equal(snap.items[0].taskTitle, 'Review icons')
+  assert.equal(snap.items[0].isWorker, true)
+  assert.equal(snap.items[1].isWorker, false)
+  assert.equal(snap.items[2].isCurrentWorkspace, false)
+  assert.equal(snap.items[2].isWorker, true)
+  assert.deepEqual(snap.counts, {
+    allTotal: 4, allActive: 3, hereTotal: 3, hereActive: 2,
+    allWorkers: 2, hereWorkers: 1, allDelegated: 0, hereDelegated: 0
+  })
 })
 
-test('worker snapshot reads the top 16 workspaces with at most 4 concurrent calls and keeps partial results', async () => {
-  const worker = await import('../worker/index.ts')
+testWorker('worker snapshot reads the top 16 workspaces with at most 4 concurrent calls and keeps partial results', async (worker) => {
   const busy = Array.from({ length: 14 }, (_, i) => workerWs('job' + String(i).padStart(2, '0')))
   const workspaces = [workerWs('idle', 'inactive', 0), workerWs('done-a', 'done', 2), workerWs('done-b', 'done', 1), ...busy]
   let running = 0
@@ -1258,54 +1502,111 @@ test('worker snapshot reads the top 16 workspaces with at most 4 concurrent call
     }
   })
   worker.default(m.orca)
-  try {
-    const snap = await m.handlers.get('roster.snapshot')(undefined, {})
-    const queried = m.calls.filter((c) => c.method === 'agents.list').map((c) => c.params.workspaceId)
-    assert.equal(queried.length, 16)
-    assert.equal(queried[0], 'here')
-    assert.ok(!queried.includes('idle'))
-    assert.ok(!queried.includes('done-b'))
-    assert.ok(peak <= 4 && peak > 1, `peak concurrency ${peak}`)
-    assert.equal(snap.truncated, true)
-    assert.equal(snap.items.length, 15)
-    assert.ok(!snap.items.some((i) => i.workspaceId === 'job03'))
-  } finally {
-    worker.deactivate()
-  }
+  const snap = await m.handlers.get('roster.snapshot')(undefined, {})
+  const queried = m.calls.filter((c) => c.method === 'agents.list').map((c) => c.params.workspaceId)
+  assert.equal(queried.length, 16)
+  assert.equal(queried[0], 'here')
+  assert.ok(!queried.includes('idle'))
+  assert.ok(!queried.includes('done-b'))
+  assert.ok(peak <= 4 && peak > 1, `peak concurrency ${peak}`)
+  assert.equal(snap.truncated, true)
+  assert.equal(snap.items.length, 15)
+  assert.ok(!snap.items.some((i) => i.workspaceId === 'job03'))
 })
 
-test('worker debounces event bursts into one roster.updated post and deactivate() cleans up', async () => {
-  const worker = await import('../worker/index.ts')
+testWorker('worker debounces event bursts into one roster.updated post and deactivate() cleans up', async (worker) => {
   const m = mockWorkerApi({
     'workspace.readContext': workerContext,
     'workspace.list': { workspaces: [], truncated: false },
     'agents.list': { agents: [workerAgent('first')] }
   })
   worker.default(m.orca)
-  try {
-    for (const event of m.listeners.keys()) m.listeners.get(event)({})
-    assert.equal(m.posts.length, 0)
-    await sleep(320)
-    assert.equal(m.posts.length, 1)
-    assert.equal(m.posts[0].event, 'roster.updated')
-    assert.deepEqual(m.posts[0].payload.items.map((i) => i.id), ['here:first'])
-    assert.equal(m.calls.filter((c) => c.method === 'agents.list').length, 1)
+  for (const event of m.listeners.keys()) m.listeners.get(event)({})
+  assert.equal(m.posts.length, 0)
+  await sleep(320)
+  assert.equal(m.posts.length, 1)
+  assert.equal(m.posts[0].event, 'roster.updated')
+  assert.deepEqual(m.posts[0].payload.items.map((i) => i.id), ['here:first'])
+  assert.equal(m.calls.filter((c) => c.method === 'agents.list').length, 1)
 
-    m.listeners.get('agent.status.changed')({})
-    const callsBefore = m.calls.length
-    worker.deactivate()
-    assert.equal(m.handlers.size, 0)
-    assert.equal(m.listeners.size, 0)
-    await sleep(320)
-    assert.equal(m.posts.length, 1, 'deactivate must cancel the pending refresh')
-    assert.equal(m.calls.length, callsBefore)
-  } finally {
-    worker.deactivate()
+  m.listeners.get('agent.status.changed')({})
+  const callsBefore = m.calls.length
+  worker.deactivate()
+  assert.equal(m.handlers.size, 0)
+  assert.equal(m.listeners.size, 0)
+  await sleep(320)
+  assert.equal(m.posts.length, 1, 'deactivate must cancel the pending refresh')
+  assert.equal(m.calls.length, callsBefore)
+})
+
+testWorker('worker polls for delegated arrivals and departures and cancels polling and pending posts on deactivation', async (worker, t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const m = mockWorkerApi({
+    'workspace.readContext': workerContext,
+    'workspace.list': { workspaces: [workerWs('here')], truncated: false },
+    'agents.list': { agents: [workerAgent('local')] }
+  })
+  const delegatedProcess = {
+    pid: 710, id: 'delegated:710', engine: 'codex', mode: 'write', source: 'wrapper',
+    workdir: '/project/here', folderName: 'here', elapsedSec: 10, startedAt: 1000
   }
+  let processes = []
+  let scans = 0
+  worker.setPollIntervalMs(1000)
+  worker.setDelegatedScanner(() => {
+    scans++
+    return processes
+  })
+  async function advance(ms) {
+    t.mock.timers.tick(ms)
+    await flushMicrotasks()
+  }
+  worker.default(m.orca)
+  await m.handlers.get('roster.snapshot')(undefined, {})
+  const initialScans = scans
+  await advance(1000)
+  assert.ok(scans > initialScans)
+  assert.equal(m.posts.length, 0)
+
+  processes = [delegatedProcess]
+  await advance(1000)
+  assert.equal(m.posts.length, 0, 'poll changes must use the debounced refresh')
+  await advance(250)
+  assert.deepEqual(m.posts.map(post => post.event), ['roster.updated'])
+  assert.ok(m.posts[0].payload.items.some(item => item.isDelegated && item.isCurrentWorkspace))
+  assert.deepEqual(m.posts[0].payload.counts, {
+    allTotal: 2, allActive: 2, hereTotal: 2, hereActive: 2,
+    allWorkers: 1, hereWorkers: 1, allDelegated: 1, hereDelegated: 1
+  })
+
+  processes = [{ ...delegatedProcess, elapsedSec: 20 }]
+  await advance(1000)
+  await advance(250)
+  assert.equal(m.posts.length, 1, 'elapsed seconds in the same minute should not refresh the roster')
+  processes = [{ ...delegatedProcess, elapsedSec: 70 }]
+  await advance(1000)
+  await advance(250)
+  assert.equal(m.posts.length, 2)
+  assert.equal(m.posts[1].payload.items.find(item => item.isDelegated).taskTitle, 'write · 1m')
+  processes = []
+  await advance(1000)
+  await advance(250)
+  assert.deepEqual(m.posts.map(post => post.event), ['roster.updated', 'roster.updated', 'roster.updated'])
+  assert.deepEqual(m.posts[2].payload.items.map(item => item.id), ['here:local'])
+
+  processes = [delegatedProcess]
+  await advance(1000)
+  worker.deactivate()
+  const finalScans = scans
+  await advance(4000)
+  assert.equal(scans, finalScans, 'deactivation must stop the polling interval')
+  assert.equal(m.posts.length, 3, 'deactivation must cancel the debounced poll refresh')
 })
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('v0.3.3'))
+  assert.ok(readme.includes('#worker-badge'))
   assert.ok(readme.includes('orca plugin install conlabx1/snow-miku-orca'))
   assert.ok(readme.includes('## Artwork Notice'))
   assert.ok(readme.includes('ComfyUI'))
@@ -1325,6 +1626,7 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
   ]
   const boldRe = new RegExp('\\*\\*')
   const dashRe = new RegExp('[\\u2013\\u2014]')
+  assert.ok(filesToCheck.includes('worker/delegated.ts'))
 
   for (const rel of filesToCheck) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8')

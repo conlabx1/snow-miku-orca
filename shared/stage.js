@@ -31,6 +31,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   var snowLayer = $('snow-layer');
   var agentList = $('agent-list');
   var moodBadge = $('mood-badge');
+  var workerBadge = $('worker-badge');
   var rosterCount = $('roster-count');
   var nameEl = $('workspace-name');
   var branchEl = $('workspace-branch');
@@ -208,12 +209,15 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     var status = normStatus(a);
     if (!status) return null;
     var taskTitle = str(a.taskTitle) || (a.task && typeof a.task === 'object' ? str(a.task.title) : '');
+    var isDelegated = a.isDelegated === true;
     return {
       id: id,
       name: str(a.title) || str(a.name) || str(a.agentType) || str(a.agent) || 'Agent',
       status: status,
       taskTitle: taskTitle,
-      isWorker: a.isWorker === true || !!taskTitle,
+      isWorker: a.isWorker === true || isDelegated || !!taskTitle,
+      isDelegated: isDelegated,
+      workerMode: str(a.workerMode),
       isCurrentWorkspace: a.isCurrentWorkspace !== false,
       workspaceName: str(a.workspaceName),
       stateStartedAt: finite(a.stateStartedAt) ? a.stateStartedAt : finite(a.receivedAt) ? a.receivedAt : 0
@@ -263,7 +267,8 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
 
   function renderRow(r) {
     var li = document.createElement('li');
-    li.className = 'agent-row' + (r.isWorker ? ' is-worker' : '') + (r.isCurrentWorkspace ? '' : ' is-remote');
+    li.className = 'agent-row' + (r.isWorker ? ' is-worker' : '') +
+      (r.isDelegated ? ' is-delegated' : '') + (r.isCurrentWorkspace ? '' : ' is-remote');
     var main = document.createElement('div');
     main.className = 'agent-main';
     var name = document.createElement('span');
@@ -271,7 +276,8 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     name.textContent = r.name;
     name.title = r.name;
     main.appendChild(name);
-    if (r.isWorker) main.appendChild(pill('pill-worker', 'worker'));
+    if (r.isDelegated) main.appendChild(pill('pill-worker pill-delegated', 'delegated'));
+    else if (r.isWorker) main.appendChild(pill('pill-worker', 'worker'));
     if (!r.isCurrentWorkspace && r.workspaceName) main.appendChild(pill('pill-ws', r.workspaceName));
     main.appendChild(pill('status-' + r.status, r.status));
     li.appendChild(main);
@@ -299,8 +305,24 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
             : 'All quiet. No agents active.';
       agentList.appendChild(empty);
     }
-    rows.forEach(function (r) { agentList.appendChild(renderRow(r)); });
-    var active = rows.filter(function (r) { return r.status !== 'done'; }).length;
+    var active = 0;
+    var activeWorkers = 0;
+    var activeDelegated = 0;
+    rows.forEach(function (r) {
+      agentList.appendChild(renderRow(r));
+      if (r.status === 'done') return;
+      active += 1;
+      if (r.isWorker) activeWorkers += 1;
+      if (r.isDelegated) activeDelegated += 1;
+    });
+    if (workerBadge) {
+      workerBadge.hidden = activeWorkers === 0;
+      workerBadge.textContent = activeWorkers ? activeWorkers + 'W' : '';
+      workerBadge.setAttribute('data-workers', String(activeWorkers));
+      workerBadge.setAttribute('data-delegated', String(activeDelegated));
+      workerBadge.title = activeWorkers ? activeWorkers + ' active worker' + (activeWorkers === 1 ? '' : 's') +
+        ' (' + activeDelegated + ' delegated)' : '';
+    }
     rosterCount.textContent = active + '/' + rows.length;
     rosterCount.setAttribute('data-active', String(active));
     rosterCount.setAttribute('data-total', String(rows.length));

@@ -1,6 +1,6 @@
 # Snow Miku for Orca
 
-Snow Miku v0.3.2 pairs full-body Snow Princess Miku portraits with an illustrated winter sky in the right sidebar. The plugin also includes an illustrated workspace stage in the central editor and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
+Snow Miku v0.3.3 shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
 ## Center Main Stage
 
@@ -67,10 +67,11 @@ Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network reque
 - Two 640x1280 (1:2) solo portraits show Snow Princess Miku from crown to boots. In a tall sidebar, the portrait blends into the upper sky below the roster. In a wider panel, the side edges blend into the sky and snow.
 - The inline SVG `#celestial-backdrop` fills the upper sky with a frosted moon halo and stars at night, or sunbeams and cirrus clouds by day. Three aurora ribbons cascade toward Miku's crown. `Auto` follows the Orca theme, and `Night` or `Day` selects a scene manually.
 - Snowfall includes frost crystals and mint musical notes (`♪` / `♫`). Choose `Light`, `Normal` or `Heavy`, or turn snow off.
-- Unified agent roster: agents in the current workspace, dispatched Orca workers (a `worker` badge plus the `task.title` as a subtitle), and active agents in other workspaces or child worktrees (a workspace name chip)
+- Dispatched Orca workers show a `worker` label and their task title. Local CLI workers show a `delegated` label, elapsed time, and a read or write mode when available. Remote rows include a workspace or folder name.
+- On macOS and Linux, the trusted worker checks the local process list every three seconds for `run-worker.sh`, `codex exec`, `claude -p`, and `agy -p`. A wrapper and its CLI subprocess appear as one row. Only roster metadata reaches the frames. Windows shows the Orca roster without local process detection.
 - Rows are sorted by urgency (`working`, then `waiting` or `blocked`, then `done`), with current workspace rows and workers first
-- `All` / `Here` scope toggle: `All` shows the prioritized workspaces up to the 16-workspace cap, `Here` shows only the current workspace; the choice is persisted in `orca.storage`
-- Header count (`active/total`) and the stage mood (`Idle`, `Working`, `Waiting`, `Done`) are computed for the selected scope
+- `All` includes Orca agents from up to 16 prioritized workspaces and all detected local CLI workers. `Here` shows the current workspace, including CLI workers with no reported working directory.
+- Both headers show active and total rows for the selected scope, which also determines the stage mood (`Idle`, `Working`, `Waiting`, or `Done`). The worker badge (`#worker-badge`) shows how many workers are active, for example `3W`. Hover to see how many are delegated. The badge disappears when there are no active workers.
 - The worker answers `roster.snapshot` and pushes debounced `roster.updated` snapshots on `workspace.created`, `workspace.removed`, `workspace.changed`, and `agent.status.changed`. It reads at most 16 workspaces with up to 4 concurrent `agents.list` calls and keeps partial results when one read fails.
 - When the worker bridge is unavailable, the panel falls back to `workspace.readContext`, `agents.list`, and live `agent.status.changed` events
 - Pauses animations and pending refresh timers on `visibilitychange` when `document.visibilityState === "hidden"` and respects `prefers-reduced-motion`
