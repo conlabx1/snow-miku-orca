@@ -2,6 +2,10 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.3.6
+
+[LICENSE](./LICENSE) now limits MIT coverage to source code. [LICENSE-ASSETS.md](./LICENSE-ASSETS.md) documents the non-commercial use of the character artwork under the Piapro Character License (PCL).
+
 ## Changes in v0.3.5
 
 `package.json` defines `scripts.test` as `node --test tests/validate-plugin.test.mjs`. Run `npm test` for the standalone validation suite and `orca plugin test` for the plugin tests.
@@ -96,13 +100,15 @@ The Node suite checks the manifest, theme contrast, image dimensions and sizes, 
 
 ## Artwork Notice
 
-The icon and cover in `assets/`, the full-body solo sidebar portraits in `panel/assets/`, and the Main Stage scenes in `editor/assets/` use AI-generated artwork created for this plugin. The wide night scene uses the cover illustration.
+The icon, cover, sidebar portraits, and Main Stage scenes use AI-generated illustrations of Hatsune Miku (初音ミク) and Snow Miku (雪ミク). These illustrations are an unofficial, non-commercial fan derivative work under the [Piapro Character License (PCL)](https://piapro.jp/license/pcl/summary).
 
-이 플러그인을 위해 AI로 제작한 그림을 `assets/`의 아이콘과 커버, `panel/assets/`의 사이드바용 미쿠 단독 전신화, `editor/assets/`의 메인 스테이지 장면에 사용합니다. 메인 스테이지의 가로형 야간 장면에는 커버 그림을 사용했습니다.
+아이콘, 커버, 사이드바 초상화와 메인 스테이지 장면에는 하츠네 미쿠(初音ミク)와 스노우 미쿠(雪ミク)를 그린 AI 생성 그림을 사용합니다. 이 그림은 [피아프로 캐릭터 라이선스(PCL)](https://piapro.jp/license/pcl/summary)에 따라 제작한 비공식·비상업 팬 2차 창작물입니다.
 
-You can swap any bundled image with artwork generated locally in ComfyUI or your own hand-drawn assets at any time.
+© Crypton Future Media, INC. www.piapro.net
 
-로컬 ComfyUI로 생성하거나 직접 그린 그림으로 각 폴더의 이미지를 교체할 수 있습니다.
+Hatsune Miku, 初音ミク, and Piapro are registered trademarks of Crypton Future Media, INC.
+
+Hatsune Miku, 初音ミク, Piapro는 Crypton Future Media, INC.의 등록상표입니다.
 
 ## Replacing Artwork with ComfyUI or Local Assets
 
@@ -125,4 +131,6 @@ node --test tests/validate-plugin.test.mjs
 
 ## License
 
-MIT. See [LICENSE](./LICENSE).
+The [MIT License](./LICENSE) covers the source code. Character artwork and names are excluded from MIT. See the [character artwork notice](./LICENSE-ASSETS.md).
+
+소스 코드에는 [MIT 라이선스](./LICENSE)가 적용됩니다. 캐릭터 그림과 이름은 MIT 적용 대상에서 제외되며, 이용 조건은 [캐릭터 그림 이용 안내](./LICENSE-ASSETS.md)에 명시되어 있습니다.

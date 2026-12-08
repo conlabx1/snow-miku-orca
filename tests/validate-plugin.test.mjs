@@ -164,7 +164,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.3.5')
+  assert.equal(manifest.version, '0.3.6')
   assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
@@ -179,6 +179,17 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.repository, 'https://github.com/conlabx1/snow-miku-orca')
   assert.equal(manifest.author?.name, 'conlabx1')
   assert.ok(fs.existsSync(path.join(ROOT, 'LICENSE')), 'LICENSE file must exist')
+  const license = fs.readFileSync(path.join(ROOT, 'LICENSE'), 'utf8')
+  assert.ok(license.includes('MIT License'))
+  assert.ok(license.includes('LICENSE-ASSETS.md'))
+  const assetLicense = fs.readFileSync(path.join(ROOT, 'LICENSE-ASSETS.md'), 'utf8')
+  for (const credit of [
+    'https://piapro.jp/license/pcl/summary', 'Crypton Future Media, INC.',
+    '初音ミク', '雪ミク', 'registered trademarks of Crypton Future Media, INC.',
+    'Hatsune Miku', 'Snow Miku', 'non-commercial'
+  ]) {
+    assert.ok(assetLicense.includes(credit), `LICENSE-ASSETS.md must include ${credit}`)
+  }
 
   assert.equal(manifest.contributes?.themes?.length, 4)
   assert.equal(manifest.contributes?.terminalThemes?.length, 4)
@@ -1646,10 +1657,16 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
-  assert.ok(readme.includes('v0.3.5'))
+  assert.ok(readme.includes('## Changes in v0.3.6'))
+  assert.ok(readme.includes('LICENSE-ASSETS.md'))
+  assert.ok(readme.includes('https://piapro.jp/license/pcl/summary'))
   assert.ok(readme.includes('#worker-badge'))
   assert.ok(readme.includes('orca plugin install conlabx1/snow-miku-orca'))
   assert.ok(readme.includes('## Artwork Notice'))
+  assert.ok(readme.includes('© Crypton Future Media, INC. www.piapro.net'))
+  assert.ok(readme.includes('registered trademarks of Crypton Future Media, INC.'))
+  assert.ok(readme.includes('初音ミク'))
+  assert.ok(readme.includes('雪ミク'))
   assert.ok(readme.includes('ComfyUI'))
   assert.ok(readme.includes('--approve'))
   assert.ok(readme.includes('assets/screenshots/snow-miku-dark.png'))
@@ -1661,7 +1678,7 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
   ]
 
   const filesToCheck = [
-    'README.md', 'orca-plugin.json', 'package.json',
+    'README.md', 'LICENSE', 'LICENSE-ASSETS.md', 'orca-plugin.json', 'package.json',
     ...['panel', 'editor', 'shared', 'worker', 'tests', 'themes', 'terminal', 'icons'].flatMap(filesUnder)
       .filter((rel) => /\.(?:html|css|js|mjs|ts|json|md|snowmiku|svg)$/i.test(rel))
   ]
