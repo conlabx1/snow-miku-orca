@@ -1,6 +1,12 @@
 # Snow Miku for Orca
 
-Snow Miku winter glacier themes, terminal palettes, frosted file and folder icons, and an ambient right-sidebar stage panel for Orca (`>= 1.4.291`).
+Snow Miku v0.3.0 brings an illustrated workspace stage to Orca's central editor, solo Snow Princess Miku artwork to the right sidebar, and new glacier sapphire and aurora indigo palettes to the app and terminal. Requires Orca `>= 1.4.291`.
+
+## Center Main Stage
+
+1. In the Orca desktop app, choose `New File -> Snow Miku Stage`, or open an existing `.snowmiku` file. The `snow-miku-main-stage` custom editor opens in the central workspace. Browser clients and desktop clients with isolated frames disabled open the JSON in Source.
+2. Split the stage tab beside Chat to keep the live agent roster in view. The wide night scene shows Snow Princess Miku and a baby orca at a laptop under the moon. A narrow split switches to a night portrait. Day mode shows the pair in glacial daylight.
+3. Use the frosted card to select a scene, adjust snowfall, choose the roster scope or add a stage note. These choices and the collapsed state belong to the open file. Save it to keep the settings. The note is disabled on read-only files.
 
 ## Installation
 
@@ -18,15 +24,17 @@ orca plugin check . --json
 orca plugin dev watch . --json
 ```
 
-Version `0.2.0` runs with `trusted-worker` execution: a small background worker (`worker/index.ts`) collects the agent roster and serves it to the `snow-miku-stage` panel. The plugin still requests the exact same 3 capabilities (`agent:read`, `workspace:read`, `storage:own`) with no workspace, terminal, or host write permissions (only reading status and writing its own preferences under `storage:own`). Enabling or dev-loading the plugin returns `approval_required` (exit code 3) until you review those capabilities and approve explicitly via Settings or the `--approve <fingerprint>` command printed by Orca.
+A trusted worker (`worker/index.ts`) collects the roster for both the sidebar and the Main Stage. The plugin requests `agent:read`, `workspace:read`, and `storage:own`. Orca's document session handles edits to the open stage file. If Orca returns `approval_required` (exit code 3) when enabling or loading the plugin, review its capabilities in Settings or use the `--approve <fingerprint>` command printed by Orca.
 
 ## Screenshots
 
-Dark (`snow-miku-dark` app and terminal themes with night stage panel):
+These screenshots show the sidebar and palettes from an earlier release. In v0.3.0 the illustrated duo appears in the center editor and the sidebar features solo Miku portraits.
+
+Dark app and terminal with the earlier night panel:
 
 ![Snow Miku Dark theme and stage panel](assets/screenshots/snow-miku-dark.png)
 
-Light (`snow-miku-light` app and terminal themes with day stage panel):
+Light app and terminal with the earlier day panel:
 
 ![Snow Miku Light theme and stage panel](assets/screenshots/snow-miku-light.png)
 
@@ -34,9 +42,9 @@ Light (`snow-miku-light` app and terminal themes with day stage panel):
 
 ### App Themes (4)
 
-- Snow Miku Dark (`snow-miku-dark`): winter night glacier navy surfaces (`#0e1b24`) with Miku mint (`#39c5bb`) focus highlights and high-legibility ice-white text
+- Snow Miku Dark (`snow-miku-dark`) pairs glacier sapphire surfaces (`#12283a`) with bright mint focus highlights (`#45e0d4`) and ice-white text.
 - Snow Miku Light (`snow-miku-light`): crisp frost sky surfaces (`#ebf5fa`, `#f4fafd`) paired with deep sea-ice navy text and teal accents
-- Snow Miku Aurora (`snow-miku-aurora`): midnight twilight variation blending Miku mint (`#39c5bb`) and aurora violet (`#7a6fd0`)
+- Snow Miku Aurora (`snow-miku-aurora`) pairs midnight indigo surfaces (`#171f42`) with mint focus highlights (`#49e6da`) and a lavender sidebar accent (`#b6a8ff`).
 - Snow Miku High Contrast (`snow-miku-high-contrast`): deepened night canvas, distinct borders, and WCAG AAA primary text and syntax contrast
 
 ### Terminal Themes (4)
@@ -46,23 +54,23 @@ Light (`snow-miku-light` app and terminal themes with day stage panel):
 - `Snow Miku Aurora` (`terminal/snow-miku-aurora.json`)
 - `Snow Miku High Contrast` (`terminal/snow-miku-high-contrast.json`)
 
-Every terminal palette provides full 16-color ANSI definitions tuned for readability against its matching dark or light canvas.
+Every terminal palette provides all 16 ANSI colors. The retuned Dark and Aurora palettes match the app's editor surfaces (`#102435` and `#141b3a`) and use their respective mint highlights for the cursor and cyan.
 
 ### Icon Theme (1)
 
 - Snow Miku Icons (`snow-miku-icons`): 22 custom 16x16 SVG icons covering core files and folders, special directories (`src`, `assets`, `tests`, `docs`, `config`), TypeScript, JavaScript, React components, JSON, Markdown, CSS, HTML/SVG, Python, Rust, Shell, YAML/TOML, lockfiles, and test files.
 
-### Ambient Stage Panel (`snow-miku-stage`)
+### Distinct Sidebar Artwork and Roster (`snow-miku-stage`)
 
 Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network requests:
 
-- Automatically switches between night (`panel/assets/scene-night.webp`) and day (`panel/assets/scene-day.webp`) scenes on Orca `theme` events, with manual `Auto`, `Night`, and `Day` overrides
+- `panel/assets/sidebar-night.webp` shows Snow Princess Miku holding her crystal scepter under the aurora. In `panel/assets/sidebar-day.webp` she smiles and raises a hand against the snow. `Auto` follows Orca theme changes, and `Night` or `Day` selects a portrait manually.
 - Deterministic CSS/SVG snowfall, frost crystals, Miku mint musical notes (`♪` / `♫`), and aurora ribbon overlays with intensity (`Light`, `Normal`, `Heavy`) and On/Off toggles
 - Unified agent roster: agents in the current workspace, dispatched Orca workers (a `worker` badge plus the `task.title` as a subtitle), and active agents in other workspaces or child worktrees (a workspace name chip)
 - Rows are sorted by urgency (`working`, then `waiting` or `blocked`, then `done`), with current workspace rows and workers first
 - `All` / `Here` scope toggle: `All` shows the prioritized workspaces up to the 16-workspace cap, `Here` shows only the current workspace; the choice is persisted in `orca.storage`
 - Header count (`active/total`) and the stage mood (`Idle`, `Working`, `Waiting`, `Done`) are computed for the selected scope
-- The worker (`worker/index.ts`) answers `roster.snapshot` and pushes debounced `roster.updated` snapshots on `workspace.created`, `workspace.removed`, `workspace.changed`, and `agent.status.changed`; it reads at most 16 workspaces with up to 4 concurrent `agents.list` calls and keeps partial results when one read fails
+- The worker answers `roster.snapshot` and pushes debounced `roster.updated` snapshots on `workspace.created`, `workspace.removed`, `workspace.changed`, and `agent.status.changed`. It reads at most 16 workspaces with up to 4 concurrent `agents.list` calls and keeps partial results when one read fails.
 - When the worker bridge is unavailable, the panel falls back to `workspace.readContext`, `agents.list`, and live `agent.status.changed` events
 - Pauses animations and pending refresh timers on `visibilitychange` when `document.visibilityState === "hidden"` and respects `prefers-reduced-motion`
 - Persists panel preferences in `orca.storage` under `snow-miku-stage-prefs`
@@ -74,32 +82,28 @@ node --test tests/validate-plugin.test.mjs
 orca plugin test . --json
 ```
 
-The Node suite checks the manifest, themes, artwork, panel security rules, panel behavior in a VM, and the worker module imported directly from `worker/index.ts`. `worker/index.test.ts` holds additional worker tests written for the Orca test harness.
+The Node suite checks the manifest, theme contrast, image dimensions and sizes, frame security, document normalization, and the roster and animation behavior of both views. The Orca test harness also runs `worker/index.test.ts` and `editor/sync.test.ts`, including document saves, conflicts with outside edits, malformed JSON, and session disposal. To inspect the registered contributions, run `orca plugin inspect . --json`.
 
 ## Artwork Notice
 
-The bundled icon, cover banner, and sidebar stage illustrations in `assets/` and `panel/assets/` are AI-generated visual assets created for this plugin.
+The icon and cover in `assets/`, the solo sidebar portraits in `panel/assets/`, and the Main Stage scenes in `editor/assets/` use AI-generated artwork created for this plugin. The sidebar portraits are cropped and blended from source illustrations. The wide night scene uses the cover illustration.
 
-이 플러그인의 `assets/` 및 `panel/assets/`에 포함된 아이콘, 커버 배너, 사이드바 패널 일러스트는 AI 이미지 생성으로 제작된 시각 자산입니다.
+이 플러그인은 AI로 제작한 그림을 `assets/`의 아이콘과 커버, `panel/assets/`의 사이드바 단독 초상화, `editor/assets/`의 메인 스테이지 장면에 사용합니다. 사이드바 초상화는 원본 그림에서 미쿠를 중심으로 잘라 배경과 합성했고, 야간 와이드 장면에는 커버 그림을 사용했습니다.
 
 You can swap any bundled image with artwork generated locally in ComfyUI or your own hand-drawn assets at any time.
 
-로컬 ComfyUI 등으로 직접 생성하거나 그린 이미지로 `assets/`와 `panel/assets/` 파일을 자유롭게 교체해 사용할 수 있습니다.
+로컬 ComfyUI로 생성하거나 직접 그린 그림으로 각 폴더의 이미지를 교체할 수 있습니다.
 
 ## Replacing Artwork with ComfyUI or Local Assets
 
-Replace the files below while matching format, dimensions, and file size limits:
+Keep the bundled filenames, dimensions, and formats when replacing images. The combined image budget for the files below is 8 MiB.
 
-1. Plugin icon: `assets/icon.png`
-   - Format: static PNG or WEBP (update `icon` in `orca-plugin.json` if you switch to `.webp`)
-   - Size: square, at least 128x128 (256x256 or 512x512 recommended), max 256 KB
-2. Cover banner: `assets/cover.jpg`
-   - Format: static PNG, JPEG, or WEBP (update `cover.path` in `orca-plugin.json` if you change the extension)
-   - Size: 16:10 aspect ratio (such as 1600x1000 or 1228x768; enforced by the test suite), at least 800x500, max 1024 KB
-   - Framing tip: keep primary subjects clear of tight horizontal edges when exporting from ComfyUI and crop or extend to 16:10
-3. Panel backdrops: `panel/assets/scene-night.webp` and `panel/assets/scene-day.webp`
-   - Format: static WEBP, PNG, or JPEG (update `<img src>` in `panel/index.html` if you change extensions)
-   - Composition: vertical portrait (such as 896x1200) with open sky in the upper 35% to 40% for the compact HUD card and characters anchored in the lower half (`object-position: center bottom`)
+1. `assets/icon.png` is a 256x256 PNG, up to 256 KiB.
+2. `assets/cover.jpg` is a 1600x1000 JPEG, up to 1024 KiB.
+3. The two PNG screenshots in `assets/screenshots/` are 1600x1000, up to 1536 KiB each.
+4. `panel/assets/sidebar-night.webp` and `panel/assets/sidebar-day.webp` are 896x1200 WebP portraits. Leave the upper third open for the HUD.
+5. `editor/assets/main-night-wide.webp` is a 1600x1000 WebP. Keep the characters on the right so the HUD can occupy the upper left.
+6. `editor/assets/main-night-portrait.webp` and `editor/assets/main-day-portrait.webp` are 896x1200 WebP scenes, framed for a split view. Keep all five WebP backdrops under 350 KB each.
 
 After replacing any image, run the validation suite to confirm dimensions, file sizes, and manifest integrity:
 

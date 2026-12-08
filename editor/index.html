@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Snow Miku Stage</title>
+  <link rel="stylesheet" href="./editor.css">
+  <script type="module" src="./editor.js"></script>
+</head>
+<body>
+  <main id="stage" class="scene-night mood-idle" aria-labelledby="stage-title">
+    <img id="backdrop-night-wide" class="backdrop night wide" src="./assets/main-night-wide.webp" alt="Snow Princess Miku holding her crystal scepter beside a baby orca with headphones and a laptop under the full moon">
+    <img id="backdrop-night-portrait" class="backdrop night portrait" src="./assets/main-night-portrait.webp" alt="Snow Princess Miku kneeling beside a baby orca at a laptop beneath the northern lights">
+    <img id="backdrop-day-portrait" class="backdrop day" src="./assets/main-day-portrait.webp" alt="Snow Princess Miku standing with a baby orca at its laptop in sparkling glacial daylight" aria-hidden="true">
+
+    <svg id="aurora-overlay" viewBox="0 0 800 220" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="polar-light">
+          <stop stop-color="#49e6da" stop-opacity="0"/>
+          <stop offset=".28" stop-color="#66f8d1" stop-opacity=".8"/>
+          <stop offset=".65" stop-color="#c6abff" stop-opacity=".7"/>
+          <stop offset="1" stop-color="#89deff" stop-opacity="0"/>
+        </linearGradient>
+        <filter id="polar-haze" x="-15%" y="-50%" width="130%" height="200%">
+          <feGaussianBlur stdDeviation="8"/>
+        </filter>
+      </defs>
+      <g fill="url(#polar-light)" filter="url(#polar-haze)">
+        <path class="ribbon" d="M-50 144Q76 40 195 94T460 76T849 14V36Q634 87 471 92T185 110T-50 159Z"/>
+        <path class="ribbon ribbon-low" d="M-40 95Q124 168 282 73T548 56T859 28V39Q692 97 531 71T279 90T-40 109Z"/>
+      </g>
+    </svg>
+    <div id="snow-layer" aria-hidden="true"></div>
+
+    <section id="hud" aria-labelledby="stage-title">
+      <header>
+        <div class="masthead">
+          <div class="crest" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+              <g id="ice-branch"><path d="M16 4v8l3.5 2M13.2 6.6L16 9l2.8-2.4"/></g>
+              <use href="#ice-branch" transform="rotate(60 16 16)"/>
+              <use href="#ice-branch" transform="rotate(120 16 16)"/>
+              <use href="#ice-branch" transform="rotate(180 16 16)"/>
+              <use href="#ice-branch" transform="rotate(240 16 16)"/>
+              <use href="#ice-branch" transform="rotate(300 16 16)"/>
+            </svg>
+          </div>
+          <div class="headings">
+            <h1 id="stage-title">Snow Miku Stage</h1>
+            <div class="workspace">
+              <span id="workspace-name" title="Workspace">Snow Miku</span>
+              <span id="workspace-branch" class="pill branch" hidden></span>
+            </div>
+          </div>
+          <span id="mood-badge" data-mood="idle" role="status">Idle</span>
+          <button id="hud-collapse" class="icon-btn" type="button" aria-label="Collapse agents and controls" aria-expanded="true" aria-controls="hud-body">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>
+          </button>
+        </div>
+        <div class="roster-header">
+          <h2 id="roster-label">Agents</h2>
+          <span id="roster-count" data-active="0" data-total="0" title="0 active of 0 agents">0/0</span>
+          <div class="segmented scope" role="group" aria-label="Agent scope">
+            <button type="button" data-scope="all" aria-pressed="true">All</button>
+            <button type="button" data-scope="here" aria-pressed="false">Here</button>
+          </div>
+        </div>
+      </header>
+      <div id="hud-body">
+        <ul id="agent-list" aria-labelledby="roster-label"></ul>
+        <div id="controls" role="group" aria-label="Stage controls">
+          <span class="control-label" id="scene-label">Scene</span>
+          <div class="segmented" role="group" aria-labelledby="scene-label">
+            <button type="button" data-backdrop="auto" aria-pressed="true">Auto</button>
+            <button type="button" data-backdrop="night" aria-pressed="false">Night</button>
+            <button type="button" data-backdrop="day" aria-pressed="false">Day</button>
+          </div>
+          <button type="button" id="snow-toggle" aria-pressed="true">Snow On</button>
+          <div class="segmented" role="group" aria-label="Snow intensity">
+            <button type="button" data-intensity="light" aria-pressed="false">Light</button>
+            <button type="button" data-intensity="normal" aria-pressed="true">Normal</button>
+            <button type="button" data-intensity="heavy" aria-pressed="false">Heavy</button>
+          </div>
+        </div>
+        <label class="note">
+          <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 2.8h6.4l2.8 2.8V15H5zM11 3v3h3M7.4 9h4.5m-4.5 2.6h3"/></svg>
+          <span class="sr-only">Stage note</span>
+          <input id="stage-note" type="text" maxlength="240" placeholder="Add a stage note" autocomplete="off">
+        </label>
+      </div>
+      <p id="stage-feedback" role="status" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

@@ -4,8 +4,8 @@
   "main": "worker/index.ts",
   "id": "snow-miku",
   "name": "Snow Miku",
-  "version": "0.2.0",
-  "description": "Snow Miku winter glacier themes, terminal palettes, frosted file icons, and a live ambient stage panel for Orca.",
+  "version": "0.3.0",
+  "description": "Snow Miku glacier and aurora themes, terminal palettes, frosted icons, a live sidebar roster and an illustrated workspace stage for .snowmiku files.",
   "license": "MIT",
   "author": {
     "name": "conlabx1",
@@ -92,6 +92,27 @@
       { "on": "workspace.removed" },
       { "on": "workspace.changed" },
       { "on": "agent.status.changed" }
+    ],
+    "customEditors": [
+      {
+        "id": "snow-miku-main-stage",
+        "title": "Snow Miku Stage",
+        "icon": "assets/icon.png",
+        "extensions": [".snowmiku"],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "snow-miku-stage-file",
+        "title": "Snow Miku Stage",
+        "extension": ".snowmiku",
+        "template": "editor/default.snowmiku",
+        "icon": "assets/icon.png"
+      }
     ],
     "panels": [
       {

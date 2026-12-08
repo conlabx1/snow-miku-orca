@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import vm from 'node:vm'
+import { mountPanel } from '../panel/panel.js'
+import { mountEditor } from '../editor/editor.js'
+import { DEFAULT_STAGE_DOC, normalizeStageDoc, decodeStageDoc, encodeStageDoc, mergeStageDoc } from '../editor/sync.js'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 
@@ -63,6 +65,13 @@ const HEX6_RE = /^#[0-9a-f]{6}$/i
 
 function readJson(relPath) {
   return JSON.parse(fs.readFileSync(path.join(ROOT, relPath), 'utf8'))
+}
+
+function filesUnder(dir) {
+  return fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap((entry) => {
+    const rel = path.join(dir, entry.name)
+    return entry.isDirectory() ? filesUnder(rel) : [rel]
+  })
 }
 
 function relativeLuminance(hex) {
@@ -154,7 +163,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.2.0')
+  assert.equal(manifest.version, '0.3.0')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
     ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed']
@@ -183,6 +192,20 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(panel.icon?.mode, 'stroke')
   assert.ok(typeof panel.icon?.path === 'string' && panel.icon.path.startsWith('M'))
   assert.ok(panel.icon.path.length <= 4096)
+
+  assert.deepEqual(manifest.contributes.customEditors, [{
+    id: 'snow-miku-main-stage', title: 'Snow Miku Stage', icon: 'assets/icon.png',
+    extensions: ['.snowmiku'], entry: 'editor/index.html', priority: 'default',
+    contentKind: 'text', frame: 'isolated'
+  }])
+  assert.deepEqual(manifest.contributes.newFiles, [{
+    id: 'snow-miku-stage-file', title: 'Snow Miku Stage', extension: '.snowmiku',
+    template: 'editor/default.snowmiku', icon: 'assets/icon.png'
+  }])
+  assert.deepEqual(readJson(manifest.contributes.newFiles[0].template), {
+    schemaVersion: 1, title: 'Snow Miku Stage', scene: 'auto', snowEnabled: true,
+    snowIntensity: 'normal', rosterScope: 'all', hudCollapsed: false, note: ''
+  })
 
   const caps = (manifest.capabilities || []).map((c) => c.kind)
   assert.deepEqual([...caps].sort(), ['agent:read', 'storage:own', 'workspace:read'])
@@ -333,50 +356,60 @@ test('all 4 terminal theme JSONs satisfy size, keys, hex format, and ANSI contra
 test('artwork files exist, match real image headers, and meet dimension/size limits', () => {
   const manifest = readJson('orca-plugin.json')
 
-  const iconInfo = parseImageByExtension(manifest.icon, ['.png', '.webp'])
-  assert.ok(iconInfo.size <= 256 * 1024, `Icon exceeds 256 KB (${iconInfo.size} bytes)`)
-  assert.equal(iconInfo.width, iconInfo.height, 'Icon must be square')
-  assert.ok(iconInfo.width >= 128, `Icon too small: ${iconInfo.width}x${iconInfo.height}`)
+  function checkImage(file, width, height, maxBytes) {
+    const info = parseImageByExtension(file, ['.png', '.jpg', '.webp'])
+    assert.deepEqual([info.width, info.height], [width, height], `Dimensions of ${file}`)
+    assert.ok(info.size <= maxBytes, `${file} exceeds ${maxBytes} bytes (${info.size})`)
+  }
 
+  assert.equal(manifest.icon, 'assets/icon.png')
+  assert.equal(manifest.cover.path, 'assets/cover.jpg')
   assert.ok(manifest.cover.alt && manifest.cover.alt.length > 5, 'Cover alt required')
-  const coverInfo = parseImageByExtension(manifest.cover.path, ['.png', '.jpg', '.jpeg', '.webp'])
-  assert.ok(coverInfo.size <= 1024 * 1024, `Cover exceeds 1024 KB (${coverInfo.size} bytes)`)
-  assert.ok(coverInfo.width >= 800 && coverInfo.height >= 500, 'Cover dimensions too small')
-  const aspect = coverInfo.width / coverInfo.height
-  assert.ok(Math.abs(aspect - 1.6) <= 0.02, `Cover aspect ratio ${aspect.toFixed(3)} not 16:10`)
+  checkImage(manifest.icon, 256, 256, 256 * 1024)
+  checkImage(manifest.cover.path, 1600, 1000, 1024 * 1024)
 
-  let totalImageBytes = iconInfo.size + coverInfo.size
-
-  assert.ok(Array.isArray(manifest.screenshots) && manifest.screenshots.length >= 2, 'Expected dark and light screenshots')
-  assert.ok(manifest.screenshots.length <= 6, 'At most 6 screenshots allowed')
-  const seenThemes = new Set()
+  assert.ok(manifest.screenshots.length >= 2 && manifest.screenshots.length <= 6)
+  for (const theme of ['dark', 'light']) {
+    const file = `assets/screenshots/snow-miku-${theme}.png`
+    assert.ok(manifest.screenshots.some((shot) => shot.theme === theme && shot.path === file), file)
+  }
   for (const shot of manifest.screenshots) {
     assert.ok(shot.alt && shot.alt.length > 5 && shot.alt.length <= 160, `Screenshot alt invalid length for ${shot.path}`)
     assert.ok(shot.caption && shot.caption.length > 5 && shot.caption.length <= 120, `Screenshot caption invalid length for ${shot.path}`)
     assert.ok(shot.theme === 'dark' || shot.theme === 'light', `Screenshot theme must be dark or light: ${shot.path}`)
-    seenThemes.add(shot.theme)
-    const info = parseImageByExtension(shot.path, ['.png', '.jpg', '.jpeg', '.webp'])
-    assert.ok(info.size <= 1536 * 1024, `Screenshot ${shot.path} exceeds 1536 KB (${info.size} bytes)`)
-    assert.ok(
-      info.width >= 1280 && info.width <= 2560 && info.height >= 800 && info.height <= 1600,
-      `Screenshot ${shot.path} dimensions ${info.width}x${info.height} outside 1280x800..2560x1600`
-    )
-    const shotAspect = info.width / info.height
-    assert.ok(Math.abs(shotAspect - 1.6) <= 0.02, `Screenshot ${shot.path} aspect ${shotAspect.toFixed(3)} not 16:10`)
-    totalImageBytes += info.size
-  }
-  assert.ok(seenThemes.has('dark') && seenThemes.has('light'), 'Screenshots must include both dark and light themes')
-
-  const panelHtml = fs.readFileSync(path.join(ROOT, manifest.contributes.panels[0].entry), 'utf8')
-  const imgSrcs = [...panelHtml.matchAll(/<img[^>]+src="\.\/([^"]+)"/g)].map((m) => path.join('panel', m[1]))
-  assert.equal(imgSrcs.length, 2, 'Expected night and day panel backdrop images')
-  for (const sceneFile of imgSrcs) {
-    const info = parseImageByExtension(sceneFile, ['.webp', '.png', '.jpg', '.jpeg'])
-    assert.ok(info.size <= 1024 * 1024, `${sceneFile} exceeds 1024 KB`)
-    assert.ok(info.width >= 400 && info.height >= 500, `${sceneFile} dimensions ${info.width}x${info.height} too small`)
-    totalImageBytes += info.size
+    checkImage(shot.path, 1600, 1000, 1536 * 1024)
   }
 
+  const scenes = {
+    panel: [
+      ['backdrop-night', 'sidebar-night.webp', 896, 1200],
+      ['backdrop-day', 'sidebar-day.webp', 896, 1200]
+    ],
+    editor: [
+      ['backdrop-night-wide', 'main-night-wide.webp', 1600, 1000],
+      ['backdrop-night-portrait', 'main-night-portrait.webp', 896, 1200],
+      ['backdrop-day-portrait', 'main-day-portrait.webp', 896, 1200]
+    ]
+  }
+  for (const [dir, entries] of Object.entries(scenes)) {
+    const html = fs.readFileSync(path.join(ROOT, dir, 'index.html'), 'utf8')
+    const images = html.match(/<img\b[^>]*>/gi) || []
+    for (const [id, file, width, height] of entries) {
+      const tag = images.find((image) => image.includes(`id="${id}"`))
+      assert.ok(tag && tag.includes(`src="./assets/${file}"`), `Incorrect source for ${id}`)
+      assert.match(tag, /\balt="[^"]+"/, `Missing illustration description on ${id}`)
+      checkImage(path.join(dir, 'assets', file), width, height, 350_000)
+    }
+  }
+  for (const mode of ['day', 'night']) {
+    assert.ok(!fs.existsSync(path.join(ROOT, 'panel/assets', `scene-${mode}.webp`)))
+    const sidebar = fs.readFileSync(path.join(ROOT, 'panel/assets', `sidebar-${mode}.webp`))
+    const stage = fs.readFileSync(path.join(ROOT, 'editor/assets', `main-${mode}-portrait.webp`))
+    assert.ok(!sidebar.equals(stage), `Expected distinct sidebar and stage artwork for ${mode}`)
+  }
+  const imageFiles = ['assets', 'panel/assets', 'editor/assets'].flatMap(filesUnder)
+    .filter((file) => /\.(?:png|jpe?g|webp|avif|svg|gif)$/i.test(file))
+  const totalImageBytes = imageFiles.reduce((total, file) => total + fs.statSync(path.join(ROOT, file)).size, 0)
   assert.ok(totalImageBytes <= 8 * 1024 * 1024, `Total plugin images ${totalImageBytes} exceed 8 MB`)
 })
 
@@ -408,33 +441,36 @@ test('icon theme maps only to existing safe SVG files', () => {
   }
 })
 
-test('panel HTML/CSS/JS and worker avoid external network access, unsafe eval/innerHTML, and configure pause CSS', () => {
-  const manifest = readJson('orca-plugin.json')
-  const entryRel = manifest.contributes.panels[0].entry
-  const html = fs.readFileSync(path.join(ROOT, entryRel), 'utf8')
-  const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
-  const js = fs.readFileSync(path.join(ROOT, 'panel/panel.js'), 'utf8')
-  const workerTs = fs.readFileSync(path.join(ROOT, 'worker/index.ts'), 'utf8')
-  const combined = `${html}\n${css}\n${js}\n${workerTs}`
-
-  assert.match(html, /href="\.\/panel\.css"/, 'panel/index.html must load ./panel.css')
-  assert.match(html, /src="\.\/panel\.js"/, 'panel/index.html must load ./panel.js')
-  assert.match(css, /\.is-paused\s*\*[^{]*\{[^}]*animation-play-state:\s*paused/i, 'panel.css must pause animations on .is-paused *')
-
-  assert.doesNotMatch(combined, /https?:\/\//i, 'External HTTP/HTTPS URL forbidden in panel and worker')
-  assert.doesNotMatch(combined, /\/\/[a-z0-9.-]+\.[a-z]{2,}/i, 'Protocol-relative URL forbidden in panel and worker')
-  assert.doesNotMatch(`${js}\n${workerTs}`, /\b(eval|Function|XMLHttpRequest|WebSocket|fetch|sendBeacon)\b/, 'Network/eval APIs forbidden')
-  assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML/, 'HTML injection sinks forbidden')
-
-  for (const match of html.matchAll(/(?:src|href)="\.\/([^"]+)"/g)) {
-    const rel = path.join('panel', match[1])
-    assert.ok(fs.existsSync(path.join(ROOT, rel)), `Missing panel asset ${rel}`)
+test('both frames and the worker avoid network and markup injection, and both frames support motion pauses', () => {
+  const scripts = ['worker/index.ts', 'editor/sync.js', ...filesUnder('shared').filter((rel) => rel.endsWith('.js'))]
+  const files = [...scripts]
+  for (const dir of ['panel', 'editor']) {
+    const markup = path.join(dir, 'index.html')
+    const style = path.join(dir, dir + '.css')
+    const script = path.join(dir, dir + '.js')
+    files.push(markup, style, script)
+    const html = fs.readFileSync(path.join(ROOT, markup), 'utf8')
+    const css = fs.readFileSync(path.join(ROOT, style), 'utf8')
+    assert.ok(html.includes(`href="./${dir}.css"`))
+    assert.ok(html.includes(`src="./${dir}.js"`))
+    if (dir === 'editor') assert.match(html, /<script\b(?=[^>]*type="module")(?=[^>]*src="\.\/editor\.js")/)
+    assert.doesNotMatch(html, /\son[a-z]+\s*=|\bjavascript\s*:/i, `Inline script in ${markup}`)
+    assert.match(css, /\.is-paused\s*\*[^{]*\{[^}]*animation-play-state:\s*paused/i, `Missing visibility pause in ${style}`)
+    assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/, `Missing reduced motion rule in ${style}`)
+    for (const [, ref] of html.matchAll(/(?:src|href)="(\.[^"]+)"/g)) {
+      assert.ok(fs.existsSync(path.join(ROOT, dir, ref)), `Missing ${dir} resource ${ref}`)
+    }
+  }
+  for (const file of files) {
+    const content = fs.readFileSync(path.join(ROOT, file), 'utf8')
+    assert.doesNotMatch(content, /(?:https?|wss?|ftp):\/\/|\/\/[a-z0-9.-]+\.[a-z]{2,}/i, `External URL in ${file}`)
+    assert.doesNotMatch(content, /\b(eval|Function|XMLHttpRequest|WebSocket|fetch|sendBeacon)\b/, `Network or eval API in ${file}`)
+    assert.doesNotMatch(content, /innerHTML|outerHTML|insertAdjacentHTML/, `HTML injection sink in ${file}`)
   }
 })
 
-function mountPanelVm({ visibility = 'visible', isDark = true, plugin = false } = {}) {
-  const html = fs.readFileSync(path.join(ROOT, 'panel/index.html'), 'utf8')
-  const js = fs.readFileSync(path.join(ROOT, 'panel/panel.js'), 'utf8')
+function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, plugin = false, documentApi } = {}) {
+  const html = fs.readFileSync(path.join(ROOT, frame, 'index.html'), 'utf8')
 
   class MockEl {
     constructor(tag) {
@@ -538,7 +574,7 @@ function mountPanelVm({ visibility = 'visible', isDark = true, plugin = false } 
     },
     storage: {
       get(key) {
-        return new Promise((resolve) => { storageReads.push({ key, resolve }) })
+        return new Promise((resolve, reject) => { storageReads.push({ key, resolve, reject }) })
       },
       set(key, val) {
         storageWrites.push({ key, val })
@@ -563,23 +599,23 @@ function mountPanelVm({ visibility = 'visible', isDark = true, plugin = false } 
   }
   const textOf = (node) => (node.children.length ? node.children.map(textOf).join(' ') : node.textContent)
 
-  vm.runInNewContext(js, {
-    document: doc,
-    window: { orca: orcaMock, matchMedia: () => ({ matches: isDark }) },
+  if (documentApi) orcaMock.document = documentApi
+  const frameListeners = {}
+  const window = {
+    orca: orcaMock,
+    addEventListener(event, fn) { frameListeners[event] = fn },
+    matchMedia: () => ({ matches: isDark }),
     setTimeout(fn, delay) {
       const id = nextTimerId++
       timers.set(id, { fn, delay })
       return id
     },
-    clearTimeout(id) { timers.delete(id) },
-    Map,
-    Promise,
-    Object,
-    Array,
-    Math
-  })
-
+    clearTimeout(id) { timers.delete(id) }
+  }
+  const ready = frame === 'panel' ? mountPanel(window, doc) : mountEditor(window, doc)
   return {
+    ready,
+    close() { frameListeners.pagehide?.({ persisted: false }) },
     ids,
     doc,
     intensityBtns,
@@ -607,7 +643,9 @@ const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve))
 
 test('panel behavior: theme sync, workspaceListId, stale responses, null terminalId, visibility, and storage races', async () => {
   // 1. Theme live sync, manual override, and aria-hidden sync
-  let p = mountPanelVm({ isDark: true })
+  let p = mountFrame({ isDark: true })
+  p.storageReads[0].resolve(null)
+  await flushMicrotasks()
   assert.ok(p.ids.stage.classList.contains('scene-night'))
   assert.equal(p.ids['backdrop-night'].getAttribute('aria-hidden'), 'false')
   assert.equal(p.ids['backdrop-day'].getAttribute('aria-hidden'), 'true')
@@ -620,7 +658,7 @@ test('panel behavior: theme sync, workspaceListId, stale responses, null termina
   assert.equal(p.storageWrites.at(-1).val.backdropMode, 'night')
 
   // 2. workspaceListId match & rejecting unattributed foreign panes
-  p = mountPanelVm()
+  p = mountFrame()
   p.hostCalls[0].resolve({ workspaceId: 'identity:abc', displayName: 'snow-miku', branch: 'main', terminals: [{ id: 'T1' }] })
   p.hostCalls[1].resolve({ agents: [{ terminalId: 'T1', title: 'Codex', state: 'waiting' }] })
   await flushMicrotasks()
@@ -631,7 +669,7 @@ test('panel behavior: theme sync, workspaceListId, stale responses, null termina
   assert.deepEqual(p.agentTexts(), ['Codex working'])
 
   // 3. Stale readContext and stale agents.list cannot overwrite newer events
-  p = mountPanelVm()
+  p = mountFrame()
   p.emit('workspace.changed', { context: { workspaceId: 'B', displayName: 'Workspace B', branch: 'feat', terminals: [] } })
   p.hostCalls[2].resolve({ agents: [{ terminalId: 'TB', title: 'Claude B', state: 'done' }] })
   await flushMicrotasks()
@@ -642,7 +680,7 @@ test('panel behavior: theme sync, workspaceListId, stale responses, null termina
   assert.deepEqual(p.agentTexts(), ['Claude B done'])
 
   // 4. agents.list row with terminalId: null still renders and drives mood
-  p = mountPanelVm()
+  p = mountFrame()
   p.hostCalls[0].resolve({ workspaceId: 'A', displayName: 'A', branch: 'main', terminals: [] })
   p.hostCalls[1].resolve({ agents: [{ terminalId: null, title: 'Unnamed Worker', agent: 'codex', state: 'working' }] })
   await flushMicrotasks()
@@ -650,7 +688,7 @@ test('panel behavior: theme sync, workspaceListId, stale responses, null termina
   assert.deepEqual(p.agentTexts(), ['Unnamed Worker working'])
 
   // 5. whenHidden: "keep" pauses CSS, defers hidden startup/sync, and refreshes once visible
-  p = mountPanelVm({ visibility: 'hidden' })
+  p = mountFrame({ visibility: 'hidden' })
   assert.ok(p.ids.stage.classList.contains('is-paused'))
   assert.equal(p.hostCalls.length, 0, 'hidden startup must defer host calls until visible')
   p.setVisibility('visible')
@@ -665,7 +703,7 @@ test('panel behavior: theme sync, workspaceListId, stale responses, null termina
   assert.equal(p.hostCalls.length - baseCalls, 2)
 
   // 6. Storage race (user click beats stale initial get), key deletion reset, and malformed prefs rejection
-  p = mountPanelVm()
+  p = mountFrame()
   p.ids['snow-toggle'].listeners.click()
   p.storageReads[0].resolve({ snowEnabled: true, snowIntensity: ['heavy'] })
   await flushMicrotasks()
@@ -673,10 +711,12 @@ test('panel behavior: theme sync, workspaceListId, stale responses, null termina
   assert.equal(p.storageWrites[0].val.snowEnabled, false)
 
   p.triggerStorageChange({ key: 'snow-miku-stage-prefs' })
+  await flushMicrotasks()
   p.storageReads[1].resolve({ snowEnabled: true, snowIntensity: ['heavy'], backdropMode: 'day', hudCollapsed: true })
   await flushMicrotasks()
   assert.equal(p.intensityBtns[1].getAttribute('aria-pressed'), 'true', 'malformed array intensity must fall back to normal')
   p.triggerStorageChange({ key: 'snow-miku-stage-prefs' })
+  await flushMicrotasks()
   p.storageReads[2].resolve(null)
   await flushMicrotasks()
   assert.equal(p.ids['hud-collapse'].getAttribute('aria-expanded'), 'true', 'deleted key must reset to defaults')
@@ -696,7 +736,7 @@ function snowSnapshot(items = SNOW_ITEMS) {
 }
 
 test('panel worker mode: roster.snapshot, worker badge, task subline, remote chip, urgency sorting, and roster.updated push', async () => {
-  const p = mountPanelVm({ plugin: true })
+  const p = mountFrame({ plugin: true })
   assert.deepEqual(p.pluginRequests.map((r) => r.method), ['roster.snapshot'])
   assert.equal(p.hostCalls.length, 0, 'worker mode must not call host methods directly')
   p.pluginRequests[0].resolve(snowSnapshot())
@@ -744,13 +784,13 @@ test('panel worker mode: roster.snapshot, worker badge, task subline, remote chi
   assert.equal(p.mood(), 'Done')
   assert.equal(p.hostCalls.length, 0)
 
-  const q = mountPanelVm({ plugin: true })
+  const q = mountFrame({ plugin: true })
   q.push('roster.updated', snowSnapshot([SNOW_ITEMS[1]]))
   q.pluginRequests[0].resolve(snowSnapshot())
   await flushMicrotasks()
   assert.deepEqual(q.agentTexts(), ['Approver worker child-wt waiting'], 'stale roster.snapshot must not overwrite a newer push')
 
-  const r = mountPanelVm({ plugin: true })
+  const r = mountFrame({ plugin: true })
   r.emit('workspace.changed', { context: { workspaceId: 'other', displayName: 'Other', terminals: [] } })
   r.pluginRequests[0].resolve(snowSnapshot())
   await flushMicrotasks()
@@ -759,7 +799,9 @@ test('panel worker mode: roster.snapshot, worker badge, task subline, remote chi
 })
 
 test('panel scope toggle: All and Here filtering, per-scope count and mood, and rosterScope persistence', async () => {
-  const p = mountPanelVm({ plugin: true })
+  const p = mountFrame({ plugin: true })
+  p.storageReads[0].resolve(null)
+  await flushMicrotasks()
   assert.equal(p.scopeBtns.length, 2)
   assert.equal(p.scopeBtns[0].getAttribute('aria-pressed'), 'true')
   p.pluginRequests[0].resolve(snowSnapshot([SNOW_ITEMS[0], SNOW_ITEMS[1], SNOW_ITEMS[2]]))
@@ -782,17 +824,19 @@ test('panel scope toggle: All and Here filtering, per-scope count and mood, and 
   assert.equal(p.mood(), 'Idle')
 
   p.triggerStorageChange({ key: 'snow-miku-stage-prefs' })
+  await flushMicrotasks()
   p.storageReads[1].resolve({ rosterScope: 'all' })
   await flushMicrotasks()
   assert.deepEqual(p.agentTexts(), ['Builder child-wt working'])
   assert.equal(p.mood(), 'Working')
 
   p.triggerStorageChange({ key: 'snow-miku-stage-prefs' })
+  await flushMicrotasks()
   p.storageReads[2].resolve({ rosterScope: 'everywhere' })
   await flushMicrotasks()
   assert.equal(p.scopeBtns[0].getAttribute('aria-pressed'), 'true', 'invalid rosterScope must fall back to all')
 
-  const q = mountPanelVm({ plugin: true })
+  const q = mountFrame({ plugin: true })
   q.storageReads[0].resolve({ rosterScope: 'here' })
   await flushMicrotasks()
   q.pluginRequests[0].resolve(snowSnapshot())
@@ -801,7 +845,7 @@ test('panel scope toggle: All and Here filtering, per-scope count and mood, and 
   assert.equal(q.count(), '2/3')
   assert.deepEqual(q.agentTexts(), ['Job worker working Review icons', 'Plain working', 'Finished done'])
 
-  const race = mountPanelVm({ plugin: true })
+  const race = mountFrame({ plugin: true })
   race.ids['snow-toggle'].listeners.click()
   race.storageReads[0].resolve({ snowEnabled: true, rosterScope: 'here', backdropMode: 'day' })
   await flushMicrotasks()
@@ -809,7 +853,7 @@ test('panel scope toggle: All and Here filtering, per-scope count and mood, and 
   assert.equal(race.scopeBtns[1].getAttribute('aria-pressed'), 'true', 'early click must preserve other stored prefs')
   assert.equal(race.storageWrites.at(-1).val.rosterScope, 'here')
 
-  const staleTest = mountPanelVm({ plugin: true })
+  const staleTest = mountFrame({ plugin: true })
   staleTest.pluginRequests[0].resolve(snowSnapshot([{ id: 'here:S1', terminalId: null, sessionId: 'S1', title: 'SessionAgent', state: 'working', stateStartedAt: 5, isCurrentWorkspace: true }]))
   await flushMicrotasks()
   staleTest.emit('workspace.changed', { context: { workspaceId: 'here', displayName: 'Here', branch: 'main', terminals: [] } })
@@ -817,7 +861,7 @@ test('panel scope toggle: All and Here filtering, per-scope count and mood, and 
   assert.deepEqual(staleTest.agentTexts(), ['SessionAgent done'], 'paneKey + sessionId event must update existing sessionId row without duplicating')
   assert.equal(staleTest.count(), '0/1')
 
-  const staleSnap = mountPanelVm({ plugin: true })
+  const staleSnap = mountFrame({ plugin: true })
   staleSnap.push('roster.updated', snowSnapshot([{ id: 'here:t1', terminalId: 't1', title: 'Worker', state: 'waiting', stateStartedAt: 1, isCurrentWorkspace: true }]))
   const reqPromise = staleSnap.pluginRequests[0]
   assert.ok(reqPromise)
@@ -825,29 +869,29 @@ test('panel scope toggle: All and Here filtering, per-scope count and mood, and 
   staleSnap.push('roster.updated', { updatedAt: 2, currentWorkspace: { workspaceId: 'here', displayName: 'Here', branch: 'main' }, items: [], truncated: false })
   assert.equal(staleSnap.ids['workspace-name'].textContent, 'Other', 'stale roster.updated from previous workspace must be ignored')
 
-  const degradedSnap = mountPanelVm({ plugin: true })
+  const degradedSnap = mountFrame({ plugin: true })
   degradedSnap.push('roster.updated', { updatedAt: 3, currentWorkspace: null, items: [], truncated: false, degraded: true })
   assert.deepEqual(degradedSnap.agentTexts(), ['Agent status unavailable.'])
   assert.equal(degradedSnap.ids['workspace-name'].textContent, 'Snow Miku')
 })
 
 test('panel fallback: absent bridge, failed or invalid roster.snapshot, cross-workspace events, and hidden startup', async () => {
-  const legacy = mountPanelVm()
+  const legacy = mountFrame()
   assert.deepEqual(legacy.hostCalls.map((c) => c.method), ['workspace.readContext', 'agents.list'])
   assert.equal(legacy.pluginRequests.length, 0)
 
-  const hidden = mountPanelVm({ visibility: 'hidden', plugin: true })
+  const hidden = mountFrame({ visibility: 'hidden', plugin: true })
   assert.equal(hidden.pluginRequests.length + hidden.hostCalls.length, 0, 'hidden startup must defer plugin requests')
   hidden.setVisibility('visible')
   assert.deepEqual(hidden.pluginRequests.map((r) => r.method), ['roster.snapshot'])
   assert.equal(hidden.hostCalls.length, 0)
 
-  const invalid = mountPanelVm({ plugin: true })
+  const invalid = mountFrame({ plugin: true })
   invalid.pluginRequests[0].resolve({ items: 'nope' })
   await flushMicrotasks()
   assert.deepEqual(invalid.hostCalls.map((c) => c.method), ['workspace.readContext', 'agents.list'])
 
-  const p = mountPanelVm({ plugin: true })
+  const p = mountFrame({ plugin: true })
   p.pluginRequests[0].reject(new Error('no worker'))
   await flushMicrotasks()
   assert.deepEqual(p.hostCalls.map((c) => c.method), ['workspace.readContext', 'agents.list'])
@@ -878,13 +922,197 @@ test('panel fallback: absent bridge, failed or invalid roster.snapshot, cross-wo
   p.emit('workspace.removed', { workspaceId: 'B', kind: 'worktree', path: '/b' })
   assert.deepEqual(p.agentTexts(), ['New working', 'Local done'], 'workspace.removed must clear removed remote workspace rows')
 
-  const preCtx = mountPanelVm()
+  const preCtx = mountFrame()
   preCtx.emit('agent.status.changed', { workspaceId: 'B', workspaceName: 'Bravo', terminalId: 'TB', title: 'EarlyRemote', state: 'working', receivedAt: 1 })
   preCtx.hostCalls[0].resolve({ workspaceId: 'A', displayName: 'Alpha', branch: 'main', terminals: [] })
   preCtx.hostCalls[1].resolve({ agents: [{ terminalId: 'TA', title: 'LocalA', state: 'done' }] })
   await flushMicrotasks()
   preCtx.scopeBtns[1].listeners.click()
   assert.deepEqual(preCtx.agentTexts(), ['LocalA done'], 'remote event arriving before readContext resolves must not leak into Here scope')
+})
+
+test('stage document codec normalizes fields and roundtrips extension data', () => {
+  const invalid = {
+    schemaVersion: 9, title: '  ', scene: 'rain', snowEnabled: 0,
+    snowIntensity: [], rosterScope: null, hudCollapsed: 'true', note: 42
+  }
+  assert.deepEqual(normalizeStageDoc(invalid), DEFAULT_STAGE_DOC)
+  for (const content of [null, { kind: 'bytes' }, { kind: 'text', text: 'oops' },
+    { kind: 'text', text: '[17]' }]) {
+    assert.deepEqual(decodeStageDoc(content), DEFAULT_STAGE_DOC)
+  }
+  const doc = normalizeStageDoc({
+    title: '  ' + 'T'.repeat(83), note: 'n'.repeat(241), extra: { ornaments: ['mint'] }
+  })
+  assert.equal(doc.title, 'T'.repeat(80))
+  assert.equal(doc.note, 'n'.repeat(240))
+  assert.equal(normalizeStageDoc({ note: 'n'.repeat(239) + '🎵' }).note, 'n'.repeat(239))
+  assert.equal(normalizeStageDoc({ title: 'T'.repeat(79) + ' rest' }).title, 'T'.repeat(79))
+  const encoded = encodeStageDoc(doc)
+  assert.deepEqual(encoded, { kind: 'text', text: JSON.stringify(doc, null, 2) + '\n' })
+  assert.deepEqual(decodeStageDoc(encoded), doc)
+})
+
+test('stage merge retains additions, edits and deletions from the side that changed the field', () => {
+  const base = normalizeStageDoc({
+    note: 'first', shared: { a: 1, b: 2 }, removedLocally: 'local', removedOutside: 'remote'
+  })
+  const outside = { ...base, scene: 'day', note: 'other', shared: { b: 3 }, newOutside: [1] }
+  const mine = { ...base, note: 'mine', shared: { b: 2, a: 1 }, newLocal: 1 }
+  delete mine.removedLocally
+  delete outside.removedOutside
+  assert.deepEqual(mergeStageDoc(base, outside, mine), {
+    ...DEFAULT_STAGE_DOC, note: 'mine', scene: 'day', shared: { b: 3 }, newLocal: 1, newOutside: [1]
+  })
+})
+
+test('editor applies theme, worker updates, scope, fallback and hidden frame events', async () => {
+  const frame = mountFrame({ frame: 'editor', plugin: true, visibility: 'hidden' })
+  await frame.ready
+  assert.equal(frame.ids.stage.classList.contains('is-paused'), true)
+  assert.equal(frame.pluginRequests.length + frame.hostCalls.length, 0)
+  frame.setVisibility('visible')
+  assert.equal(frame.ids.stage.classList.contains('is-paused'), false)
+  assert.deepEqual(frame.pluginRequests.map(request => request.method), ['roster.snapshot'])
+  frame.emit('theme', { colorScheme: 'light' })
+  assert.equal(frame.ids['backdrop-day-portrait'].getAttribute('aria-hidden'), 'false')
+  frame.backdropBtns[1].listeners.click()
+  frame.emit('theme', { colorScheme: 'light' })
+  for (const id of ['backdrop-night-wide', 'backdrop-night-portrait']) {
+    assert.equal(frame.ids[id].getAttribute('aria-hidden'), 'false')
+  }
+  const snow = frame.ids['snow-layer']
+  const initial = snow.children.map(item => [item.textContent, item.style.left])
+  assert.ok(initial.some(([glyph]) => glyph === '♪' || glyph === '♫'))
+  frame.ids['snow-toggle'].listeners.click()
+  assert.equal(snow.children.length, 0)
+  frame.intensityBtns[1].listeners.click()
+  assert.deepEqual(snow.children.map(item => [item.textContent, item.style.left]), initial)
+
+  frame.push('roster.updated', snowSnapshot([SNOW_ITEMS[0], SNOW_ITEMS[1]]))
+  frame.pluginRequests[0].resolve(snowSnapshot())
+  await flushMicrotasks()
+  assert.equal(frame.count(), '1/2')
+  assert.equal(frame.mood(), 'Waiting')
+  assert.equal(frame.ids['workspace-branch'].textContent, 'main')
+  assert.ok(frame.agentTexts().includes('Approver worker child-wt waiting'))
+  frame.scopeBtns[1].listeners.click()
+  assert.deepEqual(frame.agentTexts(), ['Finished done'])
+  assert.equal(frame.mood(), 'Done')
+  frame.setVisibility('hidden')
+  frame.emit('agent.status.changed', { terminalId: 'done', workspaceId: 'here', state: 'working' })
+  frame.setVisibility('visible')
+  frame.pluginRequests.at(-1).reject(new Error('worker offline'))
+  await flushMicrotasks()
+  assert.deepEqual(frame.hostCalls.map(call => call.method), ['workspace.readContext', 'agents.list'])
+  frame.hostCalls[0].resolve({ workspaceId: 'here', displayName: 'Studio', branch: 'ice' })
+  frame.hostCalls[1].resolve({ agents: [{ terminalId: 'local', title: 'Local', state: 'working' }] })
+  await flushMicrotasks()
+  assert.equal(frame.ids['workspace-name'].textContent, 'Studio')
+  assert.deepEqual(frame.agentTexts(), ['Local working'])
+  frame.emit('agent.status.changed', { terminalId: 'local', workspaceId: 'here', state: 'done' })
+  assert.equal(frame.mood(), 'Done')
+})
+
+test('editor storage fallback preserves edits made while preferences are loading', async () => {
+  const frame = mountFrame({ frame: 'editor' })
+  const note = frame.ids['stage-note']
+  await frame.ready
+  assert.equal(frame.storageReads[0].key, 'snow-miku-main-stage-prefs')
+  note.value = 'Leave the light on'
+  note.listeners.input()
+  frame.storageReads[0].resolve({ scene: 'day', snowIntensity: 'light', note: 'old', extension: 9 })
+  await flushMicrotasks()
+  assert.equal(note.value, 'Leave the light on')
+  const saved = frame.storageWrites.at(-1)
+  assert.equal(saved.key, 'snow-miku-main-stage-prefs')
+  assert.deepEqual(saved.val, { ...DEFAULT_STAGE_DOC, scene: 'day', snowIntensity: 'light', note: note.value, extension: 9 })
+  frame.triggerStorageChange({ key: 'snow-miku-stage-prefs' })
+  assert.equal(frame.storageReads.length, 1)
+  frame.close()
+})
+
+test('failed initial preference read retries without overwriting existing values', async () => {
+  const frame = mountFrame({ frame: 'editor' })
+  frame.storageReads[0].reject(new Error('busy'))
+  await flushMicrotasks()
+  frame.ids['snow-toggle'].listeners.click()
+  assert.equal(frame.storageWrites.length, 0)
+  frame.close()
+  frame.storageReads[1].resolve({ scene: 'day', extra: 'keep' })
+  await flushMicrotasks()
+  assert.deepEqual(frame.storageWrites[0].val, { ...DEFAULT_STAGE_DOC, scene: 'day', snowEnabled: false, extra: 'keep' })
+})
+
+test('live status and workspace removal survive an earlier worker or host list read', async () => {
+  const frame = mountFrame({ frame: 'editor', plugin: true })
+  frame.emit('agent.status.changed', { workspaceId: 'here', terminalId: 'done', state: 'working' })
+  frame.emit('workspace.removed', { workspaceId: 'child' })
+  frame.pluginRequests[0].resolve(snowSnapshot([SNOW_ITEMS[0], SNOW_ITEMS[1]]))
+  await flushMicrotasks()
+  assert.deepEqual(frame.agentTexts(), ['Finished working'])
+
+  const fallback = mountFrame({ frame: 'editor' })
+  fallback.emit('agent.status.changed', { workspaceId: 'B', workspaceName: 'Beta', terminalId: 'other', title: 'Remote', state: 'waiting' })
+  fallback.hostCalls[1].resolve({ agents: [{ terminalId: 'local', title: 'Local', state: 'done' }] })
+  await flushMicrotasks()
+  fallback.hostCalls[0].resolve({ workspaceId: 'A', displayName: 'Alpha' })
+  await flushMicrotasks()
+  assert.deepEqual(fallback.agentTexts(), ['Remote Beta waiting', 'Local done'])
+  fallback.scopeBtns[1].listeners.click()
+  assert.deepEqual(fallback.agentTexts(), ['Local done'])
+})
+
+test('editor document session renders replacements, saves controls and guards read-only edits', async () => {
+  let onReplace
+  let onMetadata
+  let disposed = false
+  const writes = []
+  const session = {
+    value: { ...DEFAULT_STAGE_DOC, title: 'Polar night', note: 'first', extra: 'keep' },
+    readOnly: true,
+    onReplace(fn) { onReplace = fn; return { dispose() { onReplace = null } } },
+    change(next) { writes.push(next); this.value = next },
+    async flush() {},
+    dispose() { disposed = true }
+  }
+  const documentApi = {
+    async session(codec) {
+      assert.deepEqual(codec, { decode: decodeStageDoc, encode: encodeStageDoc, merge: mergeStageDoc })
+      return session
+    },
+    onDidChange(fn) { onMetadata = fn; return { dispose() { onMetadata = null } } }
+  }
+  const frame = mountFrame({ frame: 'editor', documentApi })
+  const note = frame.ids['stage-note']
+  assert.equal(note.disabled, true)
+  await frame.ready
+  assert.equal(frame.ids['stage-title'].textContent, 'Polar night')
+  assert.equal(note.value, 'first')
+  frame.ids['snow-toggle'].listeners.click()
+  assert.equal(writes.length, 0)
+  assert.equal(frame.storageReads.length, 0)
+  session.readOnly = false
+  onMetadata({ readOnly: false })
+  assert.equal(note.disabled, false)
+  note.value = '<em>untouched text</em>'
+  note.listeners.input()
+  frame.intensityBtns[2].listeners.click()
+  frame.scopeBtns[1].listeners.click()
+  frame.ids['hud-collapse'].listeners.click()
+  assert.deepEqual(writes.at(-1), { ...DEFAULT_STAGE_DOC, title: 'Polar night', note: note.value,
+    snowIntensity: 'heavy', rosterScope: 'here', hudCollapsed: true, extra: 'keep' })
+  session.value = { ...session.value, scene: 'day', note: 'outside', hudCollapsed: false }
+  onReplace(session.value)
+  assert.equal(note.value, 'outside')
+  assert.equal(frame.ids.stage.classList.contains('scene-day'), true)
+  assert.equal(frame.ids['hud-collapse'].getAttribute('aria-expanded'), 'true')
+  assert.equal(writes.length, 4, 'replacing the document must not echo a write')
+  frame.close()
+  await flushMicrotasks()
+  assert.equal(disposed, true)
+  assert.equal(onMetadata, null)
+  assert.equal(onReplace, null)
 })
 
 function mockWorkerApi(results) {
@@ -1033,40 +1261,22 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
   assert.ok(readme.includes('assets/screenshots/snow-miku-light.png'))
 
   const forbiddenVendorTerms = [
-    new RegExp('Anthro' + 'pic', 'i'),
-    new RegExp('Generated by Cla' + 'ude', 'i'),
-    new RegExp('Co-Authored-By:\\s*Cla' + 'ude', 'i')
+    new RegExp('Anthro' + 'pic|Open' + 'AI', 'i'),
+    /(?:generated (?:by|with)|powered by|co-authored-by:)\s*(?:claude|codex|chatgpt|gemini|copilot)\b/i
   ]
 
   const filesToCheck = [
-    'README.md',
-    'orca-plugin.json',
-    'panel/index.html',
-    'panel/panel.css',
-    'panel/panel.js',
-    'worker/index.ts',
-    'worker/index.test.ts',
-    'tests/validate-plugin.test.mjs',
-    ...fs.readdirSync(path.join(ROOT, 'themes')).map((f) => path.join('themes', f)),
-    ...fs.readdirSync(path.join(ROOT, 'terminal')).map((f) => path.join('terminal', f)),
-    ...fs.readdirSync(path.join(ROOT, 'icons')).map((f) => path.join('icons', f))
+    'README.md', 'orca-plugin.json', 'package.json',
+    ...['panel', 'editor', 'shared', 'worker', 'tests', 'themes', 'terminal', 'icons'].flatMap(filesUnder)
+      .filter((rel) => /\.(?:html|css|js|mjs|ts|json|md|snowmiku|svg)$/i.test(rel))
   ]
-
   const boldRe = new RegExp('\\*\\*')
   const dashRe = new RegExp('[\\u2013\\u2014]')
 
   for (const rel of filesToCheck) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8')
-    if (
-      rel === 'README.md' ||
-      rel === 'orca-plugin.json' ||
-      rel.startsWith('panel/') ||
-      rel.startsWith('worker/') ||
-      rel === 'tests/validate-plugin.test.mjs'
-    ) {
-      assert.doesNotMatch(content, boldRe, `Bold markdown forbidden in ${rel}`)
-      assert.doesNotMatch(content, dashRe, `Em/en-dash forbidden in ${rel}`)
-    }
+    assert.doesNotMatch(content, boldRe, `Bold markdown forbidden in ${rel}`)
+    assert.doesNotMatch(content, dashRe, `Em/en-dash forbidden in ${rel}`)
     for (const pattern of forbiddenVendorTerms) {
       assert.doesNotMatch(content, pattern, `Unexpected vendor attribution in ${rel}`)
     }
