@@ -1,14 +1,22 @@
 // Read and merge existing settings before writing a change made during startup.
-export function connectStoredPrefs(storage, key, decode, encode, replace, onError = () => {}) {
+export function connectStoredPrefs(storage, key, decode, encode, replace, onError = () => {}, onReady = () => {}) {
   let value = decode(null)
   let loading = Boolean(storage?.get)
   let earlyChanges = {}
   let retryRead = false
   let disposed = false
+  let ready = false
   let readVersion = 0
   let writing = false
   let pendingWrite = false
   let refreshAfterWrite = false
+
+  function markReady() {
+    if (!ready && !disposed) {
+      ready = true
+      onReady()
+    }
+  }
 
   async function save() {
     pendingWrite = true
@@ -41,6 +49,7 @@ export function connectStoredPrefs(storage, key, decode, encode, replace, onErro
       if (version !== readVersion) return
       retryRead = loading
       if (!disposed) onError()
+      markReady()
       return
     }
     if (version !== readVersion) return
@@ -52,9 +61,11 @@ export function connectStoredPrefs(storage, key, decode, encode, replace, onErro
     loading = false
     earlyChanges = {}
     if (needsWrite) void save()
+    markReady()
   }
 
   if (loading) void read()
+  else markReady()
   const listener = storage?.onDidChange?.(event => {
     if (disposed) return
     const changedKey = typeof event === 'string' ? event : event?.key

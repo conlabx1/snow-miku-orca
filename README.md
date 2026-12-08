@@ -2,6 +2,10 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.1
+
+Sidebar scene switches now reveal the incoming portrait immediately while cross-fading over 900ms, and initial startup waits for stored panel preferences before enabling scene transitions so saved Day mode renders without an initial flash.
+
 ## Changes in v0.4.0
 
 1. The trusted worker polls for local delegated processes every 3 seconds while any are active and backs off to 10 seconds when idle. Visible frames update elapsed minutes locally every 30 seconds. A minute change alone no longer triggers a roster read across workspaces.

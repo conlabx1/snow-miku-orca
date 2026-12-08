@@ -17,9 +17,16 @@ export function mountPanel(window, document) {
     initial: decodePrefs(null),
     nightIds: ['backdrop-night'],
     dayId: 'backdrop-day',
-    setPrefs: patch => prefs.change(patch)
+    deferAnimation: Boolean(window.orca?.storage?.get),
+    setPrefs: patch => {
+      stage.enableAnimation()
+      prefs.change(patch)
+    }
   })
-  const prefs = connectStoredPrefs(window.orca?.storage, 'snow-miku-stage-prefs', decodePrefs, encodePrefs, stage.replace)
+  const prefs = connectStoredPrefs(
+    window.orca?.storage, 'snow-miku-stage-prefs', decodePrefs, encodePrefs,
+    stage.replace, undefined, () => stage.enableAnimation()
+  )
   function onPageHide(event) {
     if (event.persisted) return
     window.removeEventListener?.('pagehide', onPageHide)

@@ -146,7 +146,7 @@ html, body {
 #stage.is-animated .celestial-day {
   transition: opacity 900ms ease;
 }
-#stage.is-animated .backdrop { transition: opacity 900ms ease, visibility 900ms; }
+#stage.is-animated .backdrop { transition: opacity 900ms ease, visibility 0s linear 900ms; }
 
 @media (max-aspect-ratio: 1/2) {
   .backdrop {
@@ -164,6 +164,7 @@ html, body {
 }
 
 .backdrop.is-visible { opacity: 1; visibility: visible; }
+#stage.is-animated .backdrop.is-visible { transition: opacity 900ms ease, visibility 0s; }
 
 #aurora-overlay {
   position: absolute;

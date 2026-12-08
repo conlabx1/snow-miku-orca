@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { decodePsVis, psEnvironment, parseDelegatedWorkers, parseEtime, formatElapsed } from '../worker/delegated.ts'
 import { mountPanel } from '../panel/panel.js'
+import { connectStoredPrefs } from '../shared/storage.js'
 import { mountEditor } from '../editor/editor.js'
 import { DEFAULT_STAGE_DOC, normalizeStageDoc, decodeStageDoc, encodeStageDoc, mergeStageDoc } from '../editor/sync.js'
 
@@ -166,7 +167,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.0')
+  assert.equal(manifest.version, '0.4.1')
   assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
@@ -471,6 +472,14 @@ test('sidebar contains the portrait and feathers the exposed edges on each side 
   }
 })
 
+test('sidebar cross-fade reveals the incoming portrait immediately and hides the outgoing portrait after 900ms', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
+  const hiding = css.match(/^#stage\.is-animated \.backdrop\s*\{([^}]+)\}/m)
+  const revealing = css.match(/^#stage\.is-animated \.backdrop\.is-visible\s*\{([^}]+)\}/m)
+  assert.match(hiding?.[1] ?? '', /transition:\s*opacity 900ms ease,\s*visibility 0s linear 900ms\s*;/)
+  assert.match(revealing?.[1] ?? '', /transition:\s*opacity 900ms ease,\s*visibility 0s\s*;/)
+})
+
 test('sidebar places a self-contained celestial sky beneath the portrait and selects it by scene', () => {
   const html = fs.readFileSync(path.join(ROOT, 'panel/index.html'), 'utf8')
   const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
@@ -590,7 +599,7 @@ test('both frames and the worker avoid network and markup injection, and both fr
   }
 })
 
-function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, plugin = false, documentApi, parallaxEnabled = true, reducedMotion = false, legacy = false } = {}) {
+function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, plugin = false, documentApi, parallaxEnabled = true, reducedMotion = false, legacy = false, storage = true } = {}) {
   const html = fs.readFileSync(path.join(ROOT, frame, 'index.html'), 'utf8')
 
   class MockEl {
@@ -774,7 +783,7 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
         })
       }
     },
-    storage: {
+    storage: storage ? {
       get(key) {
         return new Promise((resolve, reject) => { storageReads.push({ key, resolve, reject }) })
       },
@@ -783,7 +792,7 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
         return Promise.resolve()
       },
       onDidChange: fn => subscribe(storageEvents, 'change', fn)
-    }
+    } : undefined
   }
   if (!legacy) {
     orcaMock.settings = {
@@ -874,6 +883,121 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
 }
 
 const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve))
+
+function assertAnimationStartsOnSecondFrame(panel) {
+  const { classList } = panel.ids.stage
+  assert.ok(!classList.contains('is-animated'))
+  panel.drawFrame()
+  assert.ok(!classList.contains('is-animated'))
+  panel.drawFrame()
+  assert.ok(classList.contains('is-animated'))
+}
+
+test('panel applies saved Day before enabling scene transitions on the second frame', async () => {
+  const panel = mountFrame()
+  const { classList } = panel.ids.stage
+  panel.drawFrame()
+  assert.ok(classList.contains('scene-night'))
+  assert.ok(!classList.contains('is-animated'))
+
+  panel.storageReads[0].resolve({ backdropMode: 'day' })
+  await flushMicrotasks()
+  assert.ok(classList.contains('scene-day'))
+  assert.ok(panel.ids['backdrop-day'].classList.contains('is-visible'))
+  assertAnimationStartsOnSecondFrame(panel)
+})
+
+test('panel enables scene transitions after a failed preference read or without storage', async () => {
+  const failed = mountFrame()
+  failed.drawFrame()
+  assert.ok(!failed.ids.stage.classList.contains('is-animated'))
+  failed.storageReads[0].reject(new Error('busy'))
+  await flushMicrotasks()
+
+  for (const panel of [failed, mountFrame({ storage: false })]) {
+    assert.ok(panel.ids.stage.classList.contains('scene-night'))
+    assertAnimationStartsOnSecondFrame(panel)
+  }
+})
+
+test('panel enables scene transitions after a manual selection while storage is pending', async () => {
+  const panel = mountFrame()
+  panel.drawFrame()
+  assert.ok(!panel.ids.stage.classList.contains('is-animated'))
+  panel.backdropBtns.find(button => button.getAttribute('data-backdrop') === 'day').fire('click')
+  assertAnimationStartsOnSecondFrame(panel)
+
+  panel.storageReads[0].resolve({ backdropMode: 'night' })
+  await flushMicrotasks()
+  assert.ok(panel.ids.stage.classList.contains('scene-day'))
+  assert.equal(panel.animationFrames.size, 0)
+})
+
+for (const pendingFrame of [1, 2]) {
+  test(`closing the panel cancels pending scene frame ${pendingFrame}`, async () => {
+    const panel = mountFrame()
+    panel.storageReads[0].resolve({ backdropMode: 'day' })
+    await flushMicrotasks()
+    if (pendingFrame === 2) panel.drawFrame()
+    assert.equal(panel.animationFrames.size, 1)
+
+    panel.close()
+    assert.equal(panel.animationFrames.size, 0)
+    assert.ok(!panel.ids.stage.classList.contains('is-animated'))
+  })
+}
+
+for (const outcome of ['resolve', 'reject']) {
+  test(`closed panel ignores a late preference read (${outcome})`, async () => {
+    const panel = mountFrame()
+    const { classList } = panel.ids.stage
+    assert.ok(classList.contains('scene-night'))
+    panel.close()
+    const read = panel.storageReads[0]
+    if (outcome === 'resolve') read.resolve({ backdropMode: 'day' })
+    else read.reject(new Error('busy'))
+    await flushMicrotasks()
+
+    assert.equal(panel.animationFrames.size, 0)
+    assert.ok(!classList.contains('is-animated'))
+    assert.ok(classList.contains('scene-night'))
+    assert.ok(!classList.contains('scene-day'))
+    assert.ok(!panel.ids['backdrop-day'].classList.contains('is-visible'))
+  })
+}
+
+test('disposed preference storage skips the ready callback on success and failure', async t => {
+  for (const get of [async () => ({ backdropMode: 'day' }), async () => { throw new Error('busy') }]) {
+    const onReady = t.mock.fn()
+    const connection = connectStoredPrefs({ get }, 'snow-miku-stage-prefs', value => value,
+      value => value, () => {}, undefined, onReady)
+    connection.dispose()
+    await flushMicrotasks()
+    assert.equal(onReady.mock.callCount(), 0)
+  }
+})
+
+test('overlapping preference reads defer scene transitions until the latest read settles', async () => {
+  const panel = mountFrame({ isDark: false })
+  const { classList } = panel.ids.stage
+  const dayButton = panel.backdropBtns.find(button => button.getAttribute('data-backdrop') === 'day')
+  panel.triggerStorageChange({ key: 'snow-miku-stage-prefs' })
+  assert.equal(panel.storageReads.length, 2)
+
+  panel.storageReads[0].resolve({ backdropMode: 'night' })
+  await flushMicrotasks()
+  assert.ok(!classList.contains('scene-night'))
+  assert.ok(classList.contains('scene-day'))
+  assert.equal(dayButton.getAttribute('aria-pressed'), 'false')
+  assert.equal(panel.animationFrames.size, 0)
+  assert.ok(!classList.contains('is-animated'))
+
+  panel.storageReads[1].resolve({ backdropMode: 'day' })
+  await flushMicrotasks()
+  assert.ok(classList.contains('scene-day'))
+  assert.equal(dayButton.getAttribute('aria-pressed'), 'true')
+  assertAnimationStartsOnSecondFrame(panel)
+})
 
 test('panel behavior: theme sync, workspaceListId, stale responses, null terminalId, visibility, and storage races', async () => {
   // 1. Theme live sync, manual override, and aria-hidden sync
@@ -2436,6 +2560,8 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.1'))
+  assert.ok(readme.includes('## Changes in v0.4.0'))
   assert.match(readme, /^## Changes in v0\.4\.0$[\s\S]*^## Changes in v0\.3\.6$/m)
   const installation = readme.split('## Installation\n')[1]?.split('\n## ')[0]
   assert.ok(installation)

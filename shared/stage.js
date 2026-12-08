@@ -1,4 +1,4 @@
-export function mountStage(window, document, { initial, nightIds, dayId, setPrefs }) {
+export function mountStage(window, document, { initial, nightIds, dayId, setPrefs, deferAnimation = false }) {
   var INTENSITY = { light: [14, 4], normal: [28, 8], heavy: [46, 14] };
   var MOOD_LABEL = { working: 'Working', waiting: 'Waiting', done: 'Done', idle: 'Idle' };
   var STATUS_SET = ['working', 'waiting', 'blocked', 'done'];
@@ -154,6 +154,21 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     snowLayer.appendChild(frag);
   }
 
+  function enableAnimation() {
+    if (disposed || scenePainted) return;
+    scenePainted = true;
+    if (typeof window.requestAnimationFrame === 'function') {
+      sceneFrame = window.requestAnimationFrame(function () {
+        sceneFrame = null;
+        if (disposed) return;
+        sceneFrame = window.requestAnimationFrame(function () {
+          sceneFrame = null;
+          if (!disposed) stage.classList.add('is-animated');
+        });
+      });
+    }
+  }
+
   function applyScene() {
     var scene = prefs.scene === 'auto' ? (isDark ? 'night' : 'day') : prefs.scene;
     nightImages.forEach(function (img) {
@@ -165,15 +180,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     stage.classList.toggle('scene-night', scene === 'night');
     stage.classList.toggle('scene-day', scene === 'day');
     document.body.classList.toggle('theme-light', !isDark);
-    if (!scenePainted) {
-      scenePainted = true;
-      if (typeof window.requestAnimationFrame === 'function') {
-        sceneFrame = window.requestAnimationFrame(function () {
-          sceneFrame = null;
-          if (!disposed) stage.classList.add('is-animated');
-        });
-      }
-    }
+    if (!deferAnimation) enableAnimation();
   }
 
   function applyPrefs() {
@@ -1075,6 +1082,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       for (const cleanup of cleanups.splice(0)) safe(cleanup);
       agents.clear();
       workerItems.clear();
-    }
+    },
+    enableAnimation
   };
 }
