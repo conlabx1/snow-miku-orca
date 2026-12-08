@@ -164,7 +164,8 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.3.4')
+  assert.equal(manifest.version, '0.3.5')
+  assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
     ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed']
@@ -1645,7 +1646,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
-  assert.ok(readme.includes('v0.3.4'))
+  assert.ok(readme.includes('v0.3.5'))
   assert.ok(readme.includes('#worker-badge'))
   assert.ok(readme.includes('orca plugin install conlabx1/snow-miku-orca'))
   assert.ok(readme.includes('## Artwork Notice'))
