@@ -10,6 +10,7 @@
   --pill-bg: rgba(255, 255, 255, 0.1);
   --seg-on-bg: #39c5bb;
   --seg-on-fg: #062421;
+  --ring-fallback: #39c5bb;
   --aurora-opacity: 0.55;
   --aurora-speed: 22s;
   --aurora-hue: 0deg;
@@ -25,6 +26,7 @@ body.theme-light {
   --pill-bg: rgba(16, 36, 58, 0.07);
   --seg-on-bg: #127c75;
   --seg-on-fg: #ffffff;
+  --ring-fallback: #0b6b64;
   color-scheme: light;
 }
 
@@ -44,7 +46,7 @@ html, body {
   position: relative;
   width: 100%;
   height: 100%;
-  min-height: 240px;
+  min-height: 0;
   overflow: hidden;
   isolation: isolate;
   background: #0d1e26;
@@ -317,16 +319,28 @@ html, body {
   list-style: none;
   margin: 5px 0 0;
   padding: 0;
-  max-height: 84px;
+  max-height: min(116px, 38vh);
   overflow-y: auto;
   scrollbar-width: thin;
 }
 
 .agent-row {
   display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0 2px 6px;
+  min-width: 0;
+  border-left: 2px solid transparent;
+}
+
+.agent-row.is-worker { border-left-color: rgba(122, 111, 208, 0.75); }
+.agent-row.is-remote { opacity: 0.8; }
+.agent-row.is-remote .agent-name { font-style: italic; }
+
+.agent-main {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 0;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -339,6 +353,45 @@ html, body {
 }
 
 .agent-row .pill { font-size: 10px; line-height: 14px; }
+
+.pill-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-muted);
+  padding: 1px 6px;
+}
+
+.agent-row .pill-worker {
+  color: #e9e6ff;
+  background: linear-gradient(90deg, rgba(57, 197, 187, 0.28), rgba(122, 111, 208, 0.38));
+  border-color: rgba(122, 111, 208, 0.75);
+  font-weight: 600;
+}
+
+body.theme-light .agent-row .pill-worker {
+  color: #33298f;
+  background: linear-gradient(90deg, rgba(18, 124, 117, 0.12), rgba(90, 78, 190, 0.16));
+  border-color: rgba(90, 78, 190, 0.55);
+}
+
+.agent-row .pill-ws {
+  flex-shrink: 1;
+  max-width: 38%;
+  color: var(--hud-muted);
+  background: transparent;
+  border-style: dashed;
+}
+
+body.theme-light .agent-row .pill-ws { border-color: rgba(16, 36, 58, 0.35); }
+
+.agent-task {
+  min-width: 0;
+  color: var(--hud-muted);
+  font-size: 10px;
+  line-height: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .agent-empty {
   color: var(--hud-muted);
@@ -387,7 +440,7 @@ html, body {
 
 button:focus { outline: none; }
 button:focus-visible {
-  outline: 2px solid var(--orca-ring, #39c5bb);
+  outline: 2px solid var(--orca-ring, var(--ring-fallback));
   outline-offset: 1px;
   position: relative;
   z-index: 1;
@@ -397,6 +450,9 @@ button:focus-visible {
   #hud { left: 6px; right: 6px; padding: 5px 6px; }
   .pill { max-width: 34%; }
   .chip, .seg { padding: 1px 5px; }
+  .pill-count { padding: 1px 5px; }
+  .agent-row .pill-ws { max-width: 30%; }
+  .agent-row { padding-left: 4px; }
 }
 
 .is-paused *, .is-paused::after, .is-paused::before {

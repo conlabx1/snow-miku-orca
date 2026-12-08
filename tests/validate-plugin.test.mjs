@@ -69,7 +69,7 @@ function relativeLuminance(hex) {
   const n = Number.parseInt(hex.slice(1), 16)
   const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
     const s = c / 255
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
   })
   return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
 }
@@ -151,7 +151,14 @@ function parseImageByExtension(relPath, allowedExts) {
 test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => {
   const manifest = readJson('orca-plugin.json')
   assert.equal(manifest.manifestVersion, 2)
-  assert.equal(manifest.execution, 'sandboxed-ui')
+  assert.equal(manifest.execution, 'trusted-worker')
+  assert.equal(manifest.main, 'worker/index.ts')
+  assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
+  assert.equal(manifest.version, '0.2.0')
+  assert.deepEqual(
+    (manifest.contributes?.events || []).map((e) => e.on),
+    ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed']
+  )
   assert.equal(manifest.id, 'snow-miku')
   assert.equal(manifest.publisher, undefined)
   assert.equal(manifest.name, 'Snow Miku')
@@ -177,7 +184,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.ok(typeof panel.icon?.path === 'string' && panel.icon.path.startsWith('M'))
   assert.ok(panel.icon.path.length <= 4096)
 
-  const caps = new Set((manifest.capabilities || []).map((c) => c.kind))
+  const caps = (manifest.capabilities || []).map((c) => c.kind)
   assert.deepEqual([...caps].sort(), ['agent:read', 'storage:own', 'workspace:read'])
 })
 
@@ -401,21 +408,22 @@ test('icon theme maps only to existing safe SVG files', () => {
   }
 })
 
-test('panel HTML/CSS/JS avoids external network access, unsafe eval/innerHTML, and configures pause CSS', () => {
+test('panel HTML/CSS/JS and worker avoid external network access, unsafe eval/innerHTML, and configure pause CSS', () => {
   const manifest = readJson('orca-plugin.json')
   const entryRel = manifest.contributes.panels[0].entry
   const html = fs.readFileSync(path.join(ROOT, entryRel), 'utf8')
   const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
   const js = fs.readFileSync(path.join(ROOT, 'panel/panel.js'), 'utf8')
-  const combined = `${html}\n${css}\n${js}`
+  const workerTs = fs.readFileSync(path.join(ROOT, 'worker/index.ts'), 'utf8')
+  const combined = `${html}\n${css}\n${js}\n${workerTs}`
 
   assert.match(html, /href="\.\/panel\.css"/, 'panel/index.html must load ./panel.css')
   assert.match(html, /src="\.\/panel\.js"/, 'panel/index.html must load ./panel.js')
-  assert.match(css, /\.is-paused[\s\S]*animation-play-state:\s*paused/i, 'panel.css must pause animations when .is-paused')
+  assert.match(css, /\.is-paused\s*\*[^{]*\{[^}]*animation-play-state:\s*paused/i, 'panel.css must pause animations on .is-paused *')
 
-  assert.doesNotMatch(combined, /https?:\/\//i, 'External HTTP/HTTPS URL forbidden in panel')
-  assert.doesNotMatch(combined, /\/\/[a-z0-9.-]+\.[a-z]{2,}/i, 'Protocol-relative URL forbidden in panel')
-  assert.doesNotMatch(js, /\b(eval|Function|XMLHttpRequest|WebSocket|fetch|sendBeacon)\b/, 'Network/eval APIs forbidden')
+  assert.doesNotMatch(combined, /https?:\/\//i, 'External HTTP/HTTPS URL forbidden in panel and worker')
+  assert.doesNotMatch(combined, /\/\/[a-z0-9.-]+\.[a-z]{2,}/i, 'Protocol-relative URL forbidden in panel and worker')
+  assert.doesNotMatch(`${js}\n${workerTs}`, /\b(eval|Function|XMLHttpRequest|WebSocket|fetch|sendBeacon)\b/, 'Network/eval APIs forbidden')
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML/, 'HTML injection sinks forbidden')
 
   for (const match of html.matchAll(/(?:src|href)="\.\/([^"]+)"/g)) {
@@ -424,7 +432,7 @@ test('panel HTML/CSS/JS avoids external network access, unsafe eval/innerHTML, a
   }
 })
 
-function mountPanelVm({ visibility = 'visible', isDark = true } = {}) {
+function mountPanelVm({ visibility = 'visible', isDark = true, plugin = false } = {}) {
   const html = fs.readFileSync(path.join(ROOT, 'panel/index.html'), 'utf8')
   const js = fs.readFileSync(path.join(ROOT, 'panel/panel.js'), 'utf8')
 
@@ -488,6 +496,11 @@ function mountPanelVm({ visibility = 'visible', isDark = true } = {}) {
     btn.setAttribute('data-backdrop', m[1])
     return btn
   })
+  const scopeBtns = [...html.matchAll(/data-scope="([^"]+)"/g)].map((m) => {
+    const btn = new MockEl('button')
+    btn.setAttribute('data-scope', m[1])
+    return btn
+  })
 
   const doc = new MockEl('document')
   doc.visibilityState = visibility
@@ -501,6 +514,7 @@ function mountPanelVm({ visibility = 'visible', isDark = true } = {}) {
   doc.querySelectorAll = (sel) => {
     if (sel === '[data-intensity]') return intensityBtns
     if (sel === '[data-backdrop]') return backdropBtns
+    if (sel === '[data-scope]') return scopeBtns
     return []
   }
 
@@ -533,6 +547,21 @@ function mountPanelVm({ visibility = 'visible', isDark = true } = {}) {
       onDidChange(fn) { onStorageChange = fn; return { dispose() {} } }
     }
   }
+  const pluginRequests = []
+  const pluginEvents = {}
+  const pluginPosts = []
+  if (plugin) {
+    orcaMock.plugin = {
+      request(method, params) {
+        return new Promise((resolve, reject) => {
+          pluginRequests.push({ method, params, resolve, reject })
+        })
+      },
+      on(ev, handler) { pluginEvents[ev] = handler; return { dispose() {} } },
+      post(ev, payload) { pluginPosts.push({ ev, payload }) }
+    }
+  }
+  const textOf = (node) => (node.children.length ? node.children.map(textOf).join(' ') : node.textContent)
 
   vm.runInNewContext(js, {
     document: doc,
@@ -555,16 +584,22 @@ function mountPanelVm({ visibility = 'visible', isDark = true } = {}) {
     doc,
     intensityBtns,
     backdropBtns,
+    scopeBtns,
     events,
     hostCalls,
     storageReads,
     storageWrites,
+    pluginRequests,
+    pluginPosts,
     timers,
     emit(ev, payload) { return events[ev]?.(payload) },
+    push(ev, payload) { return pluginEvents[ev]?.(payload) },
     triggerStorageChange(ev) { return onStorageChange?.(ev) },
     setVisibility(v) { doc.visibilityState = v; doc.listeners.visibilitychange?.() },
     mood() { return ids['mood-badge'].textContent },
-    agentTexts() { return ids['agent-list'].children.map((row) => row.children.map((c) => c.textContent).join(' ') || row.textContent) }
+    count() { return ids['roster-count'].textContent },
+    rows() { return ids['agent-list'].children },
+    agentTexts() { return ids['agent-list'].children.map(textOf) }
   }
 }
 
@@ -648,6 +683,346 @@ test('panel behavior: theme sync, workspaceListId, stale responses, null termina
   assert.ok(p.ids.stage.classList.contains('scene-night'))
 })
 
+const SNOW_ITEMS = [
+  { id: 'here:done', terminalId: 'done', title: 'Finished', agent: 'codex', state: 'done', stateStartedAt: 50, taskTitle: null, isWorker: false, workspaceId: 'here', workspaceName: 'Here', isCurrentWorkspace: true },
+  { id: 'child:approve', terminalId: 'approve', title: 'Approver', agent: 'claude', state: 'waiting', stateStartedAt: 40, taskTitle: null, isWorker: true, workspaceId: 'child', workspaceName: 'child-wt', isCurrentWorkspace: false },
+  { id: 'child:build', terminalId: 'build', title: 'Builder', agent: 'codex', state: 'working', stateStartedAt: 90, taskTitle: null, isWorker: false, workspaceId: 'child', workspaceName: 'child-wt', isCurrentWorkspace: false },
+  { id: 'here:plain', terminalId: 'plain', title: 'Plain', agent: 'codex', state: 'working', stateStartedAt: 99, taskTitle: null, isWorker: false, workspaceId: 'here', workspaceName: 'Here', isCurrentWorkspace: true },
+  { id: 'here:job', terminalId: 'job', title: 'Job', agent: 'codex', state: 'working', stateStartedAt: 10, taskTitle: 'Review icons', isWorker: true, workspaceId: 'here', workspaceName: 'Here', isCurrentWorkspace: true }
+]
+
+function snowSnapshot(items = SNOW_ITEMS) {
+  return { updatedAt: 1, currentWorkspace: { workspaceId: 'here', displayName: 'Here', branch: 'main' }, items, truncated: false }
+}
+
+test('panel worker mode: roster.snapshot, worker badge, task subline, remote chip, urgency sorting, and roster.updated push', async () => {
+  const p = mountPanelVm({ plugin: true })
+  assert.deepEqual(p.pluginRequests.map((r) => r.method), ['roster.snapshot'])
+  assert.equal(p.hostCalls.length, 0, 'worker mode must not call host methods directly')
+  p.pluginRequests[0].resolve(snowSnapshot())
+  await flushMicrotasks()
+
+  assert.equal(p.ids['workspace-name'].textContent, 'Here')
+  assert.equal(p.ids['workspace-branch'].textContent, 'main')
+  assert.deepEqual(p.agentTexts(), [
+    'Job worker working Review icons',
+    'Plain working',
+    'Builder child-wt working',
+    'Approver worker child-wt waiting',
+    'Finished done'
+  ])
+  const [job, , builder] = p.rows()
+  assert.ok(job.classList.contains('is-worker'))
+  assert.ok(!job.classList.contains('is-remote'))
+  assert.ok(builder.classList.contains('is-remote'))
+  assert.equal(job.children[0].className, 'agent-main')
+  assert.equal(job.children[0].children[1].className, 'pill pill-worker')
+  assert.equal(job.children[1].className, 'agent-task')
+  assert.equal(job.children[1].title, 'Review icons')
+  assert.equal(builder.children[0].children[1].className, 'pill pill-ws')
+  assert.equal(p.count(), '4/5')
+  assert.equal(p.ids['roster-count'].getAttribute('data-active'), '4')
+  assert.equal(p.ids['roster-count'].getAttribute('data-total'), '5')
+  assert.equal(p.ids['roster-count'].title, '4 active of 5 agents')
+  assert.equal(p.mood(), 'Working')
+
+  p.emit('agent.status.changed', { workspaceListId: 'here', terminalId: 'plain', state: 'done', receivedAt: 7 })
+  assert.deepEqual(p.agentTexts(), [
+    'Job worker working Review icons',
+    'Builder child-wt working',
+    'Approver worker child-wt waiting',
+    'Plain done',
+    'Finished done'
+  ])
+  assert.equal(p.count(), '3/5')
+  p.emit('agent.status.changed', { workspaceId: 'here', paneKey: 'fresh', title: 'Fresh', state: 'blocked', receivedAt: 8 })
+  assert.ok(p.agentTexts().includes('Fresh blocked'))
+
+  p.push('roster.updated', snowSnapshot([SNOW_ITEMS[0]]))
+  assert.deepEqual(p.agentTexts(), ['Finished done'])
+  assert.equal(p.count(), '0/1')
+  assert.equal(p.mood(), 'Done')
+  assert.equal(p.hostCalls.length, 0)
+
+  const q = mountPanelVm({ plugin: true })
+  q.push('roster.updated', snowSnapshot([SNOW_ITEMS[1]]))
+  q.pluginRequests[0].resolve(snowSnapshot())
+  await flushMicrotasks()
+  assert.deepEqual(q.agentTexts(), ['Approver worker child-wt waiting'], 'stale roster.snapshot must not overwrite a newer push')
+
+  const r = mountPanelVm({ plugin: true })
+  r.emit('workspace.changed', { context: { workspaceId: 'other', displayName: 'Other', terminals: [] } })
+  r.pluginRequests[0].resolve(snowSnapshot())
+  await flushMicrotasks()
+  assert.equal(r.ids['workspace-name'].textContent, 'Other', 'stale roster.snapshot must not overwrite workspace.changed')
+  assert.equal(r.pluginRequests.length, 2)
+})
+
+test('panel scope toggle: All and Here filtering, per-scope count and mood, and rosterScope persistence', async () => {
+  const p = mountPanelVm({ plugin: true })
+  assert.equal(p.scopeBtns.length, 2)
+  assert.equal(p.scopeBtns[0].getAttribute('aria-pressed'), 'true')
+  p.pluginRequests[0].resolve(snowSnapshot([SNOW_ITEMS[0], SNOW_ITEMS[1], SNOW_ITEMS[2]]))
+  await flushMicrotasks()
+  assert.equal(p.count(), '2/3')
+  assert.equal(p.mood(), 'Working')
+
+  p.scopeBtns[1].listeners.click()
+  assert.equal(p.scopeBtns[1].getAttribute('aria-pressed'), 'true')
+  assert.equal(p.scopeBtns[0].getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(p.agentTexts(), ['Finished done'])
+  assert.equal(p.count(), '0/1')
+  assert.equal(p.mood(), 'Done')
+  assert.ok(p.ids.stage.classList.contains('mood-done'))
+  assert.equal(p.storageWrites.at(-1).val.rosterScope, 'here')
+
+  p.push('roster.updated', snowSnapshot([SNOW_ITEMS[2]]))
+  assert.deepEqual(p.agentTexts(), ['Quiet here. Active in other workspaces.'])
+  assert.equal(p.count(), '0/0')
+  assert.equal(p.mood(), 'Idle')
+
+  p.triggerStorageChange({ key: 'snow-miku-stage-prefs' })
+  p.storageReads[1].resolve({ rosterScope: 'all' })
+  await flushMicrotasks()
+  assert.deepEqual(p.agentTexts(), ['Builder child-wt working'])
+  assert.equal(p.mood(), 'Working')
+
+  p.triggerStorageChange({ key: 'snow-miku-stage-prefs' })
+  p.storageReads[2].resolve({ rosterScope: 'everywhere' })
+  await flushMicrotasks()
+  assert.equal(p.scopeBtns[0].getAttribute('aria-pressed'), 'true', 'invalid rosterScope must fall back to all')
+
+  const q = mountPanelVm({ plugin: true })
+  q.storageReads[0].resolve({ rosterScope: 'here' })
+  await flushMicrotasks()
+  q.pluginRequests[0].resolve(snowSnapshot())
+  await flushMicrotasks()
+  assert.equal(q.scopeBtns[1].getAttribute('aria-pressed'), 'true', 'stored rosterScope must be applied on startup')
+  assert.equal(q.count(), '2/3')
+  assert.deepEqual(q.agentTexts(), ['Job worker working Review icons', 'Plain working', 'Finished done'])
+
+  const race = mountPanelVm({ plugin: true })
+  race.ids['snow-toggle'].listeners.click()
+  race.storageReads[0].resolve({ snowEnabled: true, rosterScope: 'here', backdropMode: 'day' })
+  await flushMicrotasks()
+  assert.equal(race.ids['snow-toggle'].textContent, 'Snow Off')
+  assert.equal(race.scopeBtns[1].getAttribute('aria-pressed'), 'true', 'early click must preserve other stored prefs')
+  assert.equal(race.storageWrites.at(-1).val.rosterScope, 'here')
+
+  const staleTest = mountPanelVm({ plugin: true })
+  staleTest.pluginRequests[0].resolve(snowSnapshot([{ id: 'here:S1', terminalId: null, sessionId: 'S1', title: 'SessionAgent', state: 'working', stateStartedAt: 5, isCurrentWorkspace: true }]))
+  await flushMicrotasks()
+  staleTest.emit('workspace.changed', { context: { workspaceId: 'here', displayName: 'Here', branch: 'main', terminals: [] } })
+  staleTest.emit('agent.status.changed', { workspaceId: 'here', paneKey: 'pane-1', sessionId: 'S1', state: 'done', receivedAt: 9 })
+  assert.deepEqual(staleTest.agentTexts(), ['SessionAgent done'], 'paneKey + sessionId event must update existing sessionId row without duplicating')
+  assert.equal(staleTest.count(), '0/1')
+
+  const staleSnap = mountPanelVm({ plugin: true })
+  staleSnap.push('roster.updated', snowSnapshot([{ id: 'here:t1', terminalId: 't1', title: 'Worker', state: 'waiting', stateStartedAt: 1, isCurrentWorkspace: true }]))
+  const reqPromise = staleSnap.pluginRequests[0]
+  assert.ok(reqPromise)
+  staleSnap.emit('workspace.changed', { context: { workspaceId: 'other', displayName: 'Other', branch: 'feat', terminals: [] } })
+  staleSnap.push('roster.updated', { updatedAt: 2, currentWorkspace: { workspaceId: 'here', displayName: 'Here', branch: 'main' }, items: [], truncated: false })
+  assert.equal(staleSnap.ids['workspace-name'].textContent, 'Other', 'stale roster.updated from previous workspace must be ignored')
+
+  const degradedSnap = mountPanelVm({ plugin: true })
+  degradedSnap.push('roster.updated', { updatedAt: 3, currentWorkspace: null, items: [], truncated: false, degraded: true })
+  assert.deepEqual(degradedSnap.agentTexts(), ['Agent status unavailable.'])
+  assert.equal(degradedSnap.ids['workspace-name'].textContent, 'Snow Miku')
+})
+
+test('panel fallback: absent bridge, failed or invalid roster.snapshot, cross-workspace events, and hidden startup', async () => {
+  const legacy = mountPanelVm()
+  assert.deepEqual(legacy.hostCalls.map((c) => c.method), ['workspace.readContext', 'agents.list'])
+  assert.equal(legacy.pluginRequests.length, 0)
+
+  const hidden = mountPanelVm({ visibility: 'hidden', plugin: true })
+  assert.equal(hidden.pluginRequests.length + hidden.hostCalls.length, 0, 'hidden startup must defer plugin requests')
+  hidden.setVisibility('visible')
+  assert.deepEqual(hidden.pluginRequests.map((r) => r.method), ['roster.snapshot'])
+  assert.equal(hidden.hostCalls.length, 0)
+
+  const invalid = mountPanelVm({ plugin: true })
+  invalid.pluginRequests[0].resolve({ items: 'nope' })
+  await flushMicrotasks()
+  assert.deepEqual(invalid.hostCalls.map((c) => c.method), ['workspace.readContext', 'agents.list'])
+
+  const p = mountPanelVm({ plugin: true })
+  p.pluginRequests[0].reject(new Error('no worker'))
+  await flushMicrotasks()
+  assert.deepEqual(p.hostCalls.map((c) => c.method), ['workspace.readContext', 'agents.list'])
+  p.hostCalls[0].resolve({ workspaceId: 'A', displayName: 'Alpha', branch: 'main', terminals: [{ id: 'T1' }] })
+  p.hostCalls[1].resolve({ agents: [{ terminalId: 'T1', title: 'Local', state: 'done' }] })
+  await flushMicrotasks()
+  assert.deepEqual(p.agentTexts(), ['Local done'])
+
+  p.emit('agent.status.changed', { workspaceId: 'B', workspaceName: 'Bravo', terminalId: 'T1', title: 'Remote', state: 'working', receivedAt: 4 })
+  assert.deepEqual(p.agentTexts(), ['Remote Bravo working', 'Local done'], 'same terminalId in another workspace must not collide')
+  assert.equal(p.timers.size, 0, 'remote events must not schedule a current workspace sync')
+  assert.equal(p.mood(), 'Working')
+  p.emit('agent.status.changed', { workspaceId: null, paneKey: 'foreign', terminalId: 'T99', title: 'Foreign', state: 'waiting', receivedAt: 5 })
+  assert.deepEqual(p.agentTexts(), ['Remote Bravo working', 'Local done'])
+
+  p.scopeBtns[1].listeners.click()
+  assert.deepEqual(p.agentTexts(), ['Local done'])
+  assert.equal(p.mood(), 'Done')
+  p.scopeBtns[0].listeners.click()
+
+  p.emit('agent.status.changed', { workspaceId: 'A', terminalId: 'T7', title: 'New', state: 'working', receivedAt: 6 })
+  assert.equal(p.timers.size, 1, 'unknown current workspace agent must schedule a sync')
+  ;[...p.timers.values()][0].fn()
+  p.hostCalls[2].resolve({ agents: [{ terminalId: 'T1', title: 'Local', state: 'done' }, { terminalId: 'T7', title: 'New', state: 'working' }] })
+  await flushMicrotasks()
+  assert.deepEqual(p.agentTexts(), ['New working', 'Remote Bravo working', 'Local done'], 'agents.list sync keeps remote rows')
+
+  p.emit('workspace.removed', { workspaceId: 'B', kind: 'worktree', path: '/b' })
+  assert.deepEqual(p.agentTexts(), ['New working', 'Local done'], 'workspace.removed must clear removed remote workspace rows')
+
+  const preCtx = mountPanelVm()
+  preCtx.emit('agent.status.changed', { workspaceId: 'B', workspaceName: 'Bravo', terminalId: 'TB', title: 'EarlyRemote', state: 'working', receivedAt: 1 })
+  preCtx.hostCalls[0].resolve({ workspaceId: 'A', displayName: 'Alpha', branch: 'main', terminals: [] })
+  preCtx.hostCalls[1].resolve({ agents: [{ terminalId: 'TA', title: 'LocalA', state: 'done' }] })
+  await flushMicrotasks()
+  preCtx.scopeBtns[1].listeners.click()
+  assert.deepEqual(preCtx.agentTexts(), ['LocalA done'], 'remote event arriving before readContext resolves must not leak into Here scope')
+})
+
+function mockWorkerApi(results) {
+  const handlers = new Map()
+  const listeners = new Map()
+  const posts = []
+  const calls = []
+  const logs = []
+  const register = (map, key, fn) => {
+    map.set(key, fn)
+    return { dispose() { if (map.get(key) === fn) map.delete(key) } }
+  }
+  const orca = {
+    host: {
+      has: (method) => Object.hasOwn(results, method),
+      async call(method, params) {
+        calls.push({ method, params })
+        const r = results[method]
+        return typeof r === 'function' ? r(params) : structuredClone(r)
+      }
+    },
+    panels: {
+      handle: (name, fn) => register(handlers, name, fn),
+      post: (event, payload) => posts.push({ event, payload })
+    },
+    events: { on: (event, fn) => register(listeners, event, fn) },
+    log: (message) => logs.push(message)
+  }
+  return { orca, handlers, listeners, posts, calls, logs }
+}
+
+const workerContext = { workspaceId: 'here', displayName: 'Here', branch: 'main', terminals: [] }
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function workerWs(id, state = 'working', terminalCount = 1, lastActivityAt = 0) {
+  return { id, name: id, kind: 'worktree', path: '/project/' + id, project: 'Snow', branch: 'main', status: { state, terminalCount, lastActivityAt, unread: false } }
+}
+
+function workerAgent(terminalId, state = 'working', stateStartedAt = 1) {
+  return { terminalId, title: terminalId, agent: 'codex', state, stateStartedAt }
+}
+
+test('worker activate registers roster.snapshot and four events, and snapshot marks workers, tasks and remote rows', async () => {
+  const worker = await import('../worker/index.ts')
+  const m = mockWorkerApi({
+    'workspace.readContext': workerContext,
+    'workspace.list': { workspaces: [{ ...workerWs('child'), branch: 'feature/worker/docs' }, { ...workerWs('here', 'inactive', 0), name: 'Here' }], truncated: false },
+    'agents.list': ({ workspaceId }) => ({
+      agents: workspaceId === 'here'
+        ? [workerAgent('finished', 'done', 99), { ...workerAgent('job'), task: { title: ' Review icons ' } }, workerAgent('local', 'working', 5)]
+        : [workerAgent('approval', 'blocked', 23)]
+    })
+  })
+  worker.default(m.orca)
+  try {
+    assert.deepEqual([...m.handlers.keys()], ['roster.snapshot'])
+    assert.deepEqual([...m.listeners.keys()], ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed'])
+    const snap = await m.handlers.get('roster.snapshot')(undefined, {})
+    assert.deepEqual(snap.currentWorkspace, { workspaceId: 'here', displayName: 'Here', branch: 'main' })
+    assert.deepEqual(snap.items.map((i) => i.id), ['here:job', 'here:local', 'child:approval', 'here:finished'])
+    assert.equal(snap.items[0].taskTitle, 'Review icons')
+    assert.equal(snap.items[0].isWorker, true)
+    assert.equal(snap.items[1].isWorker, false)
+    assert.equal(snap.items[2].isCurrentWorkspace, false)
+    assert.equal(snap.items[2].isWorker, true)
+    assert.deepEqual(snap.counts, { allTotal: 4, allActive: 3, hereTotal: 3, hereActive: 2 })
+  } finally {
+    worker.deactivate()
+  }
+})
+
+test('worker snapshot reads the top 16 workspaces with at most 4 concurrent calls and keeps partial results', async () => {
+  const worker = await import('../worker/index.ts')
+  const busy = Array.from({ length: 14 }, (_, i) => workerWs('job' + String(i).padStart(2, '0')))
+  const workspaces = [workerWs('idle', 'inactive', 0), workerWs('done-a', 'done', 2), workerWs('done-b', 'done', 1), ...busy]
+  let running = 0
+  let peak = 0
+  const m = mockWorkerApi({
+    'workspace.readContext': workerContext,
+    'workspace.list': { workspaces, truncated: false },
+    'agents.list': async ({ workspaceId }) => {
+      peak = Math.max(peak, ++running)
+      try {
+        await sleep(5)
+        if (workspaceId === 'job03') throw Object.assign(new Error('boom'), { code: 'action_failed' })
+        return { agents: [workerAgent(workspaceId)] }
+      } finally {
+        running--
+      }
+    }
+  })
+  worker.default(m.orca)
+  try {
+    const snap = await m.handlers.get('roster.snapshot')(undefined, {})
+    const queried = m.calls.filter((c) => c.method === 'agents.list').map((c) => c.params.workspaceId)
+    assert.equal(queried.length, 16)
+    assert.equal(queried[0], 'here')
+    assert.ok(!queried.includes('idle'))
+    assert.ok(!queried.includes('done-b'))
+    assert.ok(peak <= 4 && peak > 1, `peak concurrency ${peak}`)
+    assert.equal(snap.truncated, true)
+    assert.equal(snap.items.length, 15)
+    assert.ok(!snap.items.some((i) => i.workspaceId === 'job03'))
+  } finally {
+    worker.deactivate()
+  }
+})
+
+test('worker debounces event bursts into one roster.updated post and deactivate() cleans up', async () => {
+  const worker = await import('../worker/index.ts')
+  const m = mockWorkerApi({
+    'workspace.readContext': workerContext,
+    'workspace.list': { workspaces: [], truncated: false },
+    'agents.list': { agents: [workerAgent('first')] }
+  })
+  worker.default(m.orca)
+  try {
+    for (const event of m.listeners.keys()) m.listeners.get(event)({})
+    assert.equal(m.posts.length, 0)
+    await sleep(320)
+    assert.equal(m.posts.length, 1)
+    assert.equal(m.posts[0].event, 'roster.updated')
+    assert.deepEqual(m.posts[0].payload.items.map((i) => i.id), ['here:first'])
+    assert.equal(m.calls.filter((c) => c.method === 'agents.list').length, 1)
+
+    m.listeners.get('agent.status.changed')({})
+    const callsBefore = m.calls.length
+    worker.deactivate()
+    assert.equal(m.handlers.size, 0)
+    assert.equal(m.listeners.size, 0)
+    await sleep(320)
+    assert.equal(m.posts.length, 1, 'deactivate must cancel the pending refresh')
+    assert.equal(m.calls.length, callsBefore)
+  } finally {
+    worker.deactivate()
+  }
+})
+
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
   assert.ok(readme.includes('orca plugin install conlabx1/snow-miku-orca'))
@@ -669,6 +1044,9 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
     'panel/index.html',
     'panel/panel.css',
     'panel/panel.js',
+    'worker/index.ts',
+    'worker/index.test.ts',
+    'tests/validate-plugin.test.mjs',
     ...fs.readdirSync(path.join(ROOT, 'themes')).map((f) => path.join('themes', f)),
     ...fs.readdirSync(path.join(ROOT, 'terminal')).map((f) => path.join('terminal', f)),
     ...fs.readdirSync(path.join(ROOT, 'icons')).map((f) => path.join('icons', f))
@@ -679,7 +1057,13 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
 
   for (const rel of filesToCheck) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8')
-    if (rel === 'README.md' || rel === 'orca-plugin.json' || rel.startsWith('panel/')) {
+    if (
+      rel === 'README.md' ||
+      rel === 'orca-plugin.json' ||
+      rel.startsWith('panel/') ||
+      rel.startsWith('worker/') ||
+      rel === 'tests/validate-plugin.test.mjs'
+    ) {
       assert.doesNotMatch(content, boldRe, `Bold markdown forbidden in ${rel}`)
       assert.doesNotMatch(content, dashRe, `Em/en-dash forbidden in ${rel}`)
     }

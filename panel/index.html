@@ -45,6 +45,7 @@
         </svg>
         <span id="workspace-name" class="hud-name" title="Workspace">Snow Miku</span>
         <span id="workspace-branch" class="pill pill-branch" hidden></span>
+        <span id="roster-count" class="pill pill-count" data-active="0" data-total="0" title="0 active of 0 agents">0/0</span>
         <span id="mood-badge" class="pill pill-mood" data-mood="idle" role="status" aria-live="polite">Idle</span>
         <button id="hud-collapse" class="icon-btn" type="button" aria-expanded="true" aria-controls="hud-body" aria-label="Collapse agents and controls">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
@@ -63,6 +64,10 @@
             <button class="seg" type="button" data-backdrop="auto" aria-pressed="true">Auto</button>
             <button class="seg" type="button" data-backdrop="night" aria-pressed="false">Night</button>
             <button class="seg" type="button" data-backdrop="day" aria-pressed="false">Day</button>
+          </div>
+          <div class="segmented" role="group" aria-label="Agent scope">
+            <button class="seg" type="button" data-scope="all" aria-pressed="true">All</button>
+            <button class="seg" type="button" data-scope="here" aria-pressed="false">Here</button>
           </div>
         </div>
       </div>

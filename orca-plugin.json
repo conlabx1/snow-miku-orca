@@ -1,9 +1,10 @@
 {
   "manifestVersion": 2,
-  "execution": "sandboxed-ui",
+  "execution": "trusted-worker",
+  "main": "worker/index.ts",
   "id": "snow-miku",
   "name": "Snow Miku",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Snow Miku winter glacier themes, terminal palettes, frosted file icons, and a live ambient stage panel for Orca.",
   "license": "MIT",
   "author": {
@@ -85,6 +86,12 @@
         "title": "Snow Miku Icons",
         "path": "icons/theme.json"
       }
+    ],
+    "events": [
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
     ],
     "panels": [
       {

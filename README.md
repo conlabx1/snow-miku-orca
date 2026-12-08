@@ -18,7 +18,7 @@ orca plugin check . --json
 orca plugin dev watch . --json
 ```
 
-Because the `snow-miku-stage` panel runs under `sandboxed-ui`, enabling or dev-loading the plugin returns `approval_required` (exit code 3) until you review its requested capabilities (`agent:read`, `workspace:read`, `storage:own`) and approve explicitly via Settings or the `--approve <fingerprint>` command printed by Orca.
+Version `0.2.0` runs with `trusted-worker` execution: a small background worker (`worker/index.ts`) collects the agent roster and serves it to the `snow-miku-stage` panel. The plugin still requests the exact same 3 capabilities (`agent:read`, `workspace:read`, `storage:own`) with no workspace, terminal, or host write permissions (only reading status and writing its own preferences under `storage:own`). Enabling or dev-loading the plugin returns `approval_required` (exit code 3) until you review those capabilities and approve explicitly via Settings or the `--approve <fingerprint>` command printed by Orca.
 
 ## Screenshots
 
@@ -58,9 +58,23 @@ Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network reque
 
 - Automatically switches between night (`panel/assets/scene-night.webp`) and day (`panel/assets/scene-day.webp`) scenes on Orca `theme` events, with manual `Auto`, `Night`, and `Day` overrides
 - Deterministic CSS/SVG snowfall, frost crystals, Miku mint musical notes (`♪` / `♫`), and aurora ribbon overlays with intensity (`Light`, `Normal`, `Heavy`) and On/Off toggles
-- Live workspace context and agent status feed (`workspace.readContext`, `agents.list`, `workspace.changed`, `agent.status.changed`) that shifts the stage mood across `Idle`, `Working`, `Waiting`, and `Done`
+- Unified agent roster: agents in the current workspace, dispatched Orca workers (a `worker` badge plus the `task.title` as a subtitle), and active agents in other workspaces or child worktrees (a workspace name chip)
+- Rows are sorted by urgency (`working`, then `waiting` or `blocked`, then `done`), with current workspace rows and workers first
+- `All` / `Here` scope toggle: `All` shows the prioritized workspaces up to the 16-workspace cap, `Here` shows only the current workspace; the choice is persisted in `orca.storage`
+- Header count (`active/total`) and the stage mood (`Idle`, `Working`, `Waiting`, `Done`) are computed for the selected scope
+- The worker (`worker/index.ts`) answers `roster.snapshot` and pushes debounced `roster.updated` snapshots on `workspace.created`, `workspace.removed`, `workspace.changed`, and `agent.status.changed`; it reads at most 16 workspaces with up to 4 concurrent `agents.list` calls and keeps partial results when one read fails
+- When the worker bridge is unavailable, the panel falls back to `workspace.readContext`, `agents.list`, and live `agent.status.changed` events
 - Pauses animations and pending refresh timers on `visibilitychange` when `document.visibilityState === "hidden"` and respects `prefers-reduced-motion`
 - Persists panel preferences in `orca.storage` under `snow-miku-stage-prefs`
+
+## Testing
+
+```sh
+node --test tests/validate-plugin.test.mjs
+orca plugin test . --json
+```
+
+The Node suite checks the manifest, themes, artwork, panel security rules, panel behavior in a VM, and the worker module imported directly from `worker/index.ts`. `worker/index.test.ts` holds additional worker tests written for the Orca test harness.
 
 ## Artwork Notice
 

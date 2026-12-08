@@ -2,11 +2,13 @@
   'use strict';
 
   var PREFS_KEY = 'snow-miku-stage-prefs';
-  var DEFAULTS = { snowEnabled: true, snowIntensity: 'normal', backdropMode: 'auto', hudCollapsed: false };
+  var DEFAULTS = { snowEnabled: true, snowIntensity: 'normal', backdropMode: 'auto', hudCollapsed: false, rosterScope: 'all' };
   var INTENSITY = { light: [14, 4], normal: [28, 8], heavy: [46, 14] };
   var BACKDROPS = ['auto', 'night', 'day'];
+  var SCOPES = ['all', 'here'];
   var MOOD_LABEL = { working: 'Working', waiting: 'Waiting', done: 'Done', idle: 'Idle' };
   var STATUS_SET = ['working', 'waiting', 'blocked', 'done'];
+  var STATUS_RANK = { working: 0, waiting: 1, blocked: 1, done: 2 };
   var GLYPHS = ['❄', '❅', '♪', '♫'];
 
   var orca = window.orca || null;
@@ -14,12 +16,18 @@
   var isDark = detectDark();
   var context = null;
   var agents = new Map();
+  var workerItems = new Map();
+  var usingWorker = false;
   var builtSnowKey = null;
   var syncTimer = 0;
   var pendingRefresh = false;
   var contextEpoch = 0;
   var agentsEpoch = 0;
+  var rosterEpoch = 0;
+  var expectedWsId = '';
   var prefsEpoch = 0;
+  var initialPrefsLoaded = false;
+  var dirtyPrefs = {};
   var agentsError = false;
   var wasHidden = isHidden();
   var scenePainted = false;
@@ -32,12 +40,14 @@
   var snowLayer = $('snow-layer');
   var agentList = $('agent-list');
   var moodBadge = $('mood-badge');
+  var rosterCount = $('roster-count');
   var nameEl = $('workspace-name');
   var branchEl = $('workspace-branch');
   var collapseBtn = $('hud-collapse');
   var snowBtn = $('snow-toggle');
   var intensityBtns = document.querySelectorAll('[data-intensity]');
   var backdropBtns = document.querySelectorAll('[data-backdrop]');
+  var scopeBtns = document.querySelectorAll('[data-scope]');
 
   function detectDark() {
     if (document.documentElement.classList.contains('dark')) return true;
@@ -68,6 +78,10 @@
     return safe(function () { return orca.host.call(method, {}); });
   }
 
+  function hasWorkerBridge() {
+    return !!(orca && orca.plugin && typeof orca.plugin.request === 'function');
+  }
+
   function validPrefs(v) {
     var out = Object.assign({}, DEFAULTS);
     if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
@@ -79,6 +93,7 @@
       out.backdropMode = v.backdropMode;
     }
     if (typeof v.hudCollapsed === 'boolean') out.hudCollapsed = v.hudCollapsed;
+    if (typeof v.rosterScope === 'string' && SCOPES.indexOf(v.rosterScope) !== -1) out.rosterScope = v.rosterScope;
     return out;
   }
 
@@ -94,6 +109,9 @@
 
   function setPrefs(patch) {
     prefsEpoch += 1;
+    if (!initialPrefsLoaded && patch && typeof patch === 'object') {
+      Object.keys(patch).forEach(function (k) { dirtyPrefs[k] = patch[k]; });
+    }
     prefs = validPrefs(Object.assign({}, prefs, patch));
     applyPrefs();
     savePrefs();
@@ -170,15 +188,27 @@
     backdropBtns.forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.getAttribute('data-backdrop') === prefs.backdropMode));
     });
+    scopeBtns.forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-scope') === prefs.rosterScope));
+    });
     hud.classList.toggle('is-collapsed', prefs.hudCollapsed);
     collapseBtn.setAttribute('aria-expanded', String(!prefs.hudCollapsed));
     collapseBtn.setAttribute('aria-label', prefs.hudCollapsed ? 'Expand agents and controls' : 'Collapse agents and controls');
     applyScene();
     buildSnow();
+    renderAgents();
   }
 
   function str(v) {
     return typeof v === 'string' && v.trim() ? v.trim() : '';
+  }
+
+  function finite(v) {
+    return typeof v === 'number' && isFinite(v);
+  }
+
+  function compareText(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0;
   }
 
   function workspaceIdOf(obj) {
@@ -216,41 +246,107 @@
     return '';
   }
 
-  function computeMood() {
+  function toRow(a, id) {
+    var status = normStatus(a);
+    if (!status) return null;
+    var taskTitle = str(a.taskTitle) || (a.task && typeof a.task === 'object' ? str(a.task.title) : '');
+    return {
+      id: id,
+      name: str(a.title) || str(a.name) || str(a.agentType) || str(a.agent) || 'Agent',
+      status: status,
+      taskTitle: taskTitle,
+      isWorker: a.isWorker === true || !!taskTitle,
+      isCurrentWorkspace: a.isCurrentWorkspace !== false,
+      workspaceName: str(a.workspaceName),
+      stateStartedAt: finite(a.stateStartedAt) ? a.stateStartedAt : finite(a.receivedAt) ? a.receivedAt : 0
+    };
+  }
+
+  function compareRows(a, b) {
+    return STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
+      Number(b.isCurrentWorkspace) - Number(a.isCurrentWorkspace) ||
+      Number(b.isWorker) - Number(a.isWorker) ||
+      b.stateStartedAt - a.stateStartedAt ||
+      compareText(a.name, b.name) ||
+      compareText(a.id, b.id);
+  }
+
+  function collectRows() {
+    var all = [];
+    var remoteActive = 0;
+    (usingWorker ? workerItems : agents).forEach(function (a, id) {
+      var row = a && typeof a === 'object' ? toRow(a, id) : null;
+      if (row) {
+        all.push(row);
+        if (!row.isCurrentWorkspace && row.status !== 'done') remoteActive += 1;
+      }
+    });
+    var rows = prefs.rosterScope === 'here' ? all.filter(function (r) { return r.isCurrentWorkspace; }) : all;
+    rows.sort(compareRows);
+    return { total: all.length, remoteActive: remoteActive, rows: rows };
+  }
+
+  function computeMood(rows) {
     var seen = {};
-    agents.forEach(function (a) { seen[normStatus(a)] = true; });
+    rows.forEach(function (r) { seen[r.status] = true; });
     if (seen.working) return 'working';
     if (seen.waiting || seen.blocked) return 'waiting';
     if (seen.done) return 'done';
     return 'idle';
   }
 
+  function pill(className, text) {
+    var el = document.createElement('span');
+    el.className = 'pill ' + className;
+    el.textContent = text;
+    el.title = text;
+    return el;
+  }
+
+  function renderRow(r) {
+    var li = document.createElement('li');
+    li.className = 'agent-row' + (r.isWorker ? ' is-worker' : '') + (r.isCurrentWorkspace ? '' : ' is-remote');
+    var main = document.createElement('div');
+    main.className = 'agent-main';
+    var name = document.createElement('span');
+    name.className = 'agent-name';
+    name.textContent = r.name;
+    name.title = r.name;
+    main.appendChild(name);
+    if (r.isWorker) main.appendChild(pill('pill-worker', 'worker'));
+    if (!r.isCurrentWorkspace && r.workspaceName) main.appendChild(pill('pill-ws', r.workspaceName));
+    main.appendChild(pill('status-' + r.status, r.status));
+    li.appendChild(main);
+    if (r.taskTitle) {
+      var task = document.createElement('div');
+      task.className = 'agent-task';
+      task.textContent = r.taskTitle;
+      task.title = r.taskTitle;
+      li.appendChild(task);
+    }
+    return li;
+  }
+
   function renderAgents() {
     while (agentList.firstChild) agentList.removeChild(agentList.firstChild);
-    var rows = [];
-    agents.forEach(function (a) { if (normStatus(a)) rows.push(a); });
+    var collected = collectRows();
+    var rows = collected.rows;
     if (!rows.length) {
       var empty = document.createElement('li');
       empty.className = 'agent-empty';
-      empty.textContent = agentsError ? 'Agent status unavailable.' : 'All quiet. No agents active.';
+      empty.textContent = agentsError ? 'Agent status unavailable.'
+        : prefs.rosterScope === 'here' && collected.remoteActive > 0 ? 'Quiet here. Active in other workspaces.'
+          : prefs.rosterScope === 'here' && collected.total > 0 ? 'Quiet here. Finished agents in other workspaces.'
+            : 'All quiet. No agents active.';
       agentList.appendChild(empty);
     }
-    rows.forEach(function (a) {
-      var status = normStatus(a);
-      var li = document.createElement('li');
-      li.className = 'agent-row';
-      var name = document.createElement('span');
-      name.className = 'agent-name';
-      name.textContent = str(a.title) || str(a.name) || str(a.agentType) || str(a.agent) || 'Agent';
-      name.title = name.textContent;
-      var pill = document.createElement('span');
-      pill.className = 'pill status-' + status;
-      pill.textContent = status;
-      li.appendChild(name);
-      li.appendChild(pill);
-      agentList.appendChild(li);
-    });
-    var mood = computeMood();
+    rows.forEach(function (r) { agentList.appendChild(renderRow(r)); });
+    var active = rows.filter(function (r) { return r.status !== 'done'; }).length;
+    rosterCount.textContent = active + '/' + rows.length;
+    rosterCount.setAttribute('data-active', String(active));
+    rosterCount.setAttribute('data-total', String(rows.length));
+    rosterCount.title = active + ' active of ' + rows.length + ' agents';
+    var mood = computeMood(rows);
     moodBadge.textContent = MOOD_LABEL[mood];
     moodBadge.setAttribute('data-mood', mood);
     ['idle', 'working', 'waiting', 'done'].forEach(function (m) {
@@ -264,12 +360,47 @@
     return [];
   }
 
+  function reconcileContextAgents() {
+    var wsCurrent = workspaceIdOf(context);
+    if (!wsCurrent || usingWorker) return;
+    var changed = false;
+    var next = new Map();
+    agents.forEach(function (entry, key) {
+      if (entry && Array.isArray(entry._wsCandidates) && entry._wsCandidates.length) {
+        changed = true;
+        var copy = Object.assign({}, entry);
+        var cands = copy._wsCandidates;
+        delete copy._wsCandidates;
+        if (cands.indexOf(wsCurrent) !== -1) {
+          copy.isCurrentWorkspace = true;
+          delete copy._wsName;
+          next.set(key, copy);
+        } else {
+          var rws = cands[0];
+          copy.isCurrentWorkspace = false;
+          copy.workspaceId = rws;
+          copy.workspaceName = copy._wsName || str(copy.workspaceName) || rws;
+          delete copy._wsName;
+          next.set(rws + ':' + key, copy);
+        }
+      } else {
+        next.set(key, entry);
+      }
+    });
+    if (changed) {
+      agents = next;
+      renderAgents();
+    }
+  }
+
   function refreshContext() {
     var reqEpoch = ++contextEpoch;
     return hostCall('workspace.readContext').then(function (r) {
       if (reqEpoch !== contextEpoch || r === undefined) return;
       context = r && typeof r === 'object' ? (r.context && typeof r.context === 'object' ? r.context : r) : null;
+      expectedWsId = '';
       renderContext();
+      reconcileContextAgents();
     });
   }
 
@@ -299,13 +430,93 @@
         return;
       }
       agentsError = false;
-      agents = new Map();
+      var next = new Map();
+      agents.forEach(function (a, k) { if (a.isCurrentWorkspace === false) next.set(k, a); });
       listFrom(r).forEach(function (a, idx) {
         var k = agentKey(a, idx);
-        if (k) agents.set(k, a);
+        if (k) next.set(k, a);
       });
+      agents = next;
       renderAgents();
     });
+  }
+
+  function syncContextFrom(cw) {
+    if (cw === null) {
+      context = null;
+      expectedWsId = '';
+      renderContext();
+      return;
+    }
+    if (!cw || typeof cw !== 'object') return;
+    var next = {};
+    if (str(cw.workspaceId)) next.workspaceId = str(cw.workspaceId);
+    if (str(cw.displayName)) next.displayName = str(cw.displayName);
+    next.branch = str(cw.branch);
+    var current = workspaceIdOf(context);
+    context = !context || (next.workspaceId && current && current !== next.workspaceId) ? next : mergeDefined(context, next);
+    renderContext();
+  }
+
+  function acceptSnapshot(snap) {
+    usingWorker = true;
+    agentsError = Boolean(snap.degraded && !snap.items.length);
+    contextEpoch += 1;
+    agentsEpoch += 1;
+    if (Object.prototype.hasOwnProperty.call(snap, 'currentWorkspace')) {
+      syncContextFrom(snap.currentWorkspace);
+    }
+    workerItems = new Map();
+    snap.items.forEach(function (it, idx) {
+      if (!it || typeof it !== 'object') return;
+      var id = str(it.id) || agentKey(it, idx);
+      if (id) workerItems.set(id, it);
+    });
+    if (isHidden()) {
+      pendingRefresh = true;
+      return;
+    }
+    renderAgents();
+  }
+
+  function validSnapshot(snap) {
+    return !!(snap && Array.isArray(snap.items));
+  }
+
+  function applyWorkerSnapshot(snap) {
+    if (!validSnapshot(snap)) return;
+    var snapWs = snap.currentWorkspace && workspaceIdOf(snap.currentWorkspace);
+    if (expectedWsId && snapWs && snapWs !== expectedWsId) return;
+    if (!expectedWsId || snapWs === expectedWsId) expectedWsId = '';
+    rosterEpoch += 1;
+    acceptSnapshot(snap);
+  }
+
+  function refreshFallback() {
+    if (isHidden()) { pendingRefresh = true; return; }
+    usingWorker = false;
+    refreshContext();
+    refreshAgents();
+  }
+
+  function requestSnapshot() {
+    var reqEpoch = ++rosterEpoch;
+    return safe(function () { return orca.plugin.request('roster.snapshot'); }).then(function (snap) {
+      if (reqEpoch !== rosterEpoch) return;
+      if (validSnapshot(snap)) {
+        var snapWs = snap.currentWorkspace && workspaceIdOf(snap.currentWorkspace);
+        if (expectedWsId && snapWs && snapWs !== expectedWsId) return;
+        expectedWsId = '';
+        acceptSnapshot(snap);
+      } else {
+        refreshFallback();
+      }
+    });
+  }
+
+  function refreshAll() {
+    if (hasWorkerBridge()) requestSnapshot();
+    else refreshFallback();
   }
 
   function isHidden() {
@@ -332,8 +543,7 @@
     wasHidden = false;
     if (returning && pendingRefresh) {
       pendingRefresh = false;
-      refreshContext();
-      refreshAgents();
+      refreshAll();
     }
   }
 
@@ -349,18 +559,95 @@
     var prevWs = workspaceIdOf(context);
     contextEpoch += 1;
     agentsEpoch += 1;
+    rosterEpoch += 1;
     if (payload && Object.prototype.hasOwnProperty.call(payload, 'context')) {
       context = payload.context && typeof payload.context === 'object' ? payload.context : null;
       renderContext();
     }
     var nextWs = workspaceIdOf(context);
     if (prevWs !== nextWs) {
+      expectedWsId = nextWs;
       agents = new Map();
+      workerItems = new Map();
       agentsError = false;
       renderAgents();
     }
+    reconcileContextAgents();
+    if (usingWorker) return;
     if (isHidden()) { pendingRefresh = true; return; }
-    refreshAgents();
+    if (hasWorkerBridge()) requestSnapshot();
+    else refreshAgents();
+  }
+
+  function onWorkspaceRemoved(payload) {
+    var ids = [
+      str(payload && payload.workspaceListId),
+      str(payload && payload.workspaceId)
+    ].filter(Boolean);
+    if (!ids.length) return;
+    var removed = false;
+    agents.forEach(function (a, key) {
+      var wsId = str(a && a.workspaceId);
+      if (a && a.isCurrentWorkspace === false && wsId && ids.indexOf(wsId) !== -1) {
+        agents.delete(key);
+        removed = true;
+      }
+    });
+    workerItems.forEach(function (it, key) {
+      var wsId = str(it && it.workspaceId);
+      if (it && it.isCurrentWorkspace === false && wsId && ids.indexOf(wsId) !== -1) {
+        workerItems.delete(key);
+        removed = true;
+      }
+    });
+    if (removed && !isHidden()) renderAgents();
+  }
+
+  function findWorkerItem(a, k, remoteWs) {
+    var tid = str(a && a.terminalId);
+    var sid = str(a && a.sessionId);
+    var pk = str(a && a.paneKey);
+    var found = '';
+    workerItems.forEach(function (it, id) {
+      if (found) return;
+      var sameWs = remoteWs ? str(it.workspaceId) === remoteWs : it.isCurrentWorkspace !== false;
+      if (!sameWs) return;
+      if (
+        (tid && str(it.terminalId) === tid) ||
+        (sid && str(it.sessionId) === sid) ||
+        (pk && str(it.paneKey) === pk) ||
+        str(it.terminalId) === k ||
+        str(it.paneKey) === k ||
+        str(it.sessionId) === k
+      ) {
+        found = id;
+      }
+    });
+    return found;
+  }
+
+  function inContextTerminals(k) {
+    return !!(context && Array.isArray(context.terminals) && context.terminals.some(function (t) {
+      return t && t.id === k;
+    }));
+  }
+
+  function statusPatch(a) {
+    var status = normStatus(a);
+    var task = a.task && typeof a.task === 'object' ? a.task : undefined;
+    return {
+      terminalId: str(a.terminalId) || undefined,
+      paneKey: str(a.paneKey) || undefined,
+      sessionId: str(a.sessionId) || undefined,
+      title: str(a.title) || undefined,
+      agent: str(a.agent) || undefined,
+      state: status || undefined,
+      status: status || undefined,
+      stateStartedAt: finite(a.stateStartedAt) ? a.stateStartedAt : undefined,
+      receivedAt: finite(a.receivedAt) ? a.receivedAt : undefined,
+      task: task,
+      taskTitle: task && str(task.title) ? str(task.title) : undefined
+    };
   }
 
   function onAgentStatus(payload) {
@@ -369,26 +656,44 @@
     if (!k) return;
     var wsCurrent = workspaceIdOf(context);
     var wsCandidates = [str(a.workspaceListId), str(a.workspaceId), str(a.worktreeId)].filter(Boolean);
+    var remoteWs = '';
     if (wsCurrent) {
       if (wsCandidates.length > 0) {
-        if (wsCandidates.indexOf(wsCurrent) === -1) return;
+        if (wsCandidates.indexOf(wsCurrent) === -1) remoteWs = wsCandidates[0];
       } else {
-        var inTerminals = !!(context && Array.isArray(context.terminals) && context.terminals.some(function (t) {
-          return t && t.id === k;
-        }));
-        if (!agents.has(k) && !inTerminals) return;
+        var known = usingWorker ? !!findWorkerItem(a, k, '') : agents.has(k);
+        if (!known && !inContextTerminals(k)) return;
       }
     }
-    var known = agents.has(k);
-    agentsEpoch += 1;
+    var patch = statusPatch(a);
+    patch.isCurrentWorkspace = !remoteWs;
+    if (!wsCurrent && wsCandidates.length > 0) {
+      patch._wsCandidates = wsCandidates;
+      patch._wsName = str(a.workspaceName) || str(a.project) || wsCandidates[0];
+    }
+    if (remoteWs) {
+      patch.workspaceId = remoteWs;
+      patch.workspaceName = str(a.workspaceName) || str(a.project) || remoteWs;
+    }
+    if (usingWorker) {
+      rosterEpoch += 1;
+      var id = findWorkerItem(a, k, remoteWs) || (remoteWs || wsCurrent || 'current') + ':' + k;
+      workerItems.set(id, mergeDefined(workerItems.get(id), patch));
+      if (isHidden()) { pendingRefresh = true; return; }
+      renderAgents();
+      return;
+    }
+    var key = remoteWs ? remoteWs + ':' + k : k;
+    var isKnown = agents.has(key);
+    if (wsCurrent && !remoteWs) agentsEpoch += 1;
     agentsError = false;
-    agents.set(k, mergeDefined(agents.get(k), a));
+    agents.set(key, mergeDefined(agents.get(key), patch));
     if (isHidden()) {
       pendingRefresh = true;
       return;
     }
     renderAgents();
-    if (!known) scheduleAgentSync();
+    if (!isKnown && !remoteWs) scheduleAgentSync();
   }
 
   function onTheme(payload) {
@@ -405,25 +710,50 @@
   backdropBtns.forEach(function (b) {
     b.addEventListener('click', function () { setPrefs({ backdropMode: b.getAttribute('data-backdrop') }); });
   });
+  scopeBtns.forEach(function (b) {
+    b.addEventListener('click', function () { setPrefs({ rosterScope: b.getAttribute('data-scope') }); });
+  });
 
   document.addEventListener('visibilitychange', syncVisibility);
   syncVisibility();
   applyPrefs();
   renderContext();
-  renderAgents();
 
   on('theme', onTheme);
   on('workspace.changed', onWorkspaceChanged);
+  on('workspace.removed', onWorkspaceRemoved);
   on('agent.status.changed', onAgentStatus);
+  if (orca && orca.plugin && typeof orca.plugin.on === 'function') {
+    safe(function () { return orca.plugin.on('roster.updated', applyWorkerSnapshot); });
+  }
 
   function loadPrefs(resetOnNull) {
     var reqEpoch = ++prefsEpoch;
     safe(function () { return orca.storage.get(PREFS_KEY); }).then(function (v) {
+      if (!resetOnNull) {
+        initialPrefsLoaded = true;
+        if (v !== undefined && v !== null) {
+          var loaded = validPrefs(v);
+          var merged = validPrefs(Object.assign({}, loaded, dirtyPrefs));
+          dirtyPrefs = {};
+          var changedFromLocal = Object.keys(merged).some(function (k) { return merged[k] !== prefs[k]; });
+          var changedFromStored = Object.keys(merged).some(function (k) { return merged[k] !== loaded[k]; });
+          if (changedFromLocal) {
+            prefs = merged;
+            applyPrefs();
+            if (changedFromStored && reqEpoch !== prefsEpoch) savePrefs();
+          }
+        } else {
+          dirtyPrefs = {};
+        }
+        return;
+      }
       if (reqEpoch !== prefsEpoch) return;
+      dirtyPrefs = {};
       if (v !== undefined && v !== null) {
         prefs = validPrefs(v);
         applyPrefs();
-      } else if (resetOnNull && v === null) {
+      } else if (v === null) {
         prefs = Object.assign({}, DEFAULTS);
         applyPrefs();
       }
@@ -446,7 +776,6 @@
   if (isHidden()) {
     pendingRefresh = true;
   } else {
-    refreshContext();
-    refreshAgents();
+    refreshAll();
   }
 })();
