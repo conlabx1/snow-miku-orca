@@ -1,6 +1,10 @@
 # Snow Miku for Orca
 
-Snow Miku v0.3.3 shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
+Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
+
+## Changes in v0.3.4
+
+On macOS, delegated worker scans clear any non-UTF-8 `LC_ALL` override and set `LC_CTYPE=UTF-8` when neither `LC_ALL` nor `LC_CTYPE` specifies UTF-8. The scanner decodes valid UTF-8 sequences from `ps` `VIS_META` escapes, including octal `\240`, so folder names such as `프레젠테이션` display correctly.
 
 ## Center Main Stage
 

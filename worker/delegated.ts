@@ -19,6 +19,47 @@ export type DelegatedScanner = (knownWorkspacePaths: string[], signal?: AbortSig
 type Job = Pick<DelegatedWorker, 'engine' | 'mode' | 'workdir' | 'source'>
 type PsRow = { pid: number; ppid: number; etime: string; command: string }
 
+const psDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+function decodeMixedRun(bytes: Uint8Array, tokens: string[]): string {
+  let result = ''
+  for (let i = 0; i < bytes.length;) {
+    const b = bytes[i]
+    const len = b >= 0xc2 && b <= 0xdf ? 2
+      : b >= 0xe0 && b <= 0xef ? 3
+      : b >= 0xf0 && b <= 0xf4 ? 4 : 0
+    if (len > 0 && i + len <= bytes.length) {
+      try {
+        result += psDecoder.decode(bytes.subarray(i, i + len))
+        i += len
+        continue
+      } catch {
+        // This token may be literal command text. Retry at the next token.
+      }
+    }
+    result += tokens[i]
+    i++
+  }
+  return result
+}
+
+export function decodePsVis(text: string): string {
+  return text.replace(/(?:M\^[@-_?]|M-[!-~]|\\240)+/g, run => {
+    const tokens = run.match(/M\^[@-_?]|M-[!-~]|\\240/g)!
+    const bytes = Uint8Array.from(tokens, token => {
+      if (token === '\\240') return 0xa0
+      const code = token.charCodeAt(2)
+      if (token[1] === '^') return 0x80 | (code === 0x3f ? 0x7f : code - 0x40)
+      return 0x80 | code
+    })
+    try {
+      return psDecoder.decode(bytes)
+    } catch {
+      return decodeMixedRun(bytes, tokens)
+    }
+  })
+}
+
 export function parseEtime(etime: string): number {
   const time = /^(?:(?:(\d+)-)?(\d{1,2}):)?(\d{1,2}):(\d{2})$/.exec(etime.trim())
   if (!time) return 0
@@ -215,14 +256,15 @@ export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: str
     const fields = /^\s*(\d+)\s+(\d+)\s+([0-9:-]+)\s+(.+?)\s*$/.exec(line)
     if (!fields) continue
     const pid = Number(fields[1])
-    processes.set(pid, { pid, ppid: Number(fields[2]), etime: fields[3], command: fields[4] })
+    const command = decodePsVis(fields[4]).normalize('NFC')
+    processes.set(pid, { pid, ppid: Number(fields[2]), etime: fields[3], command })
   }
   const paths = knownWorkspacePaths.filter(Boolean).map(path => path.normalize('NFC')).sort((a, b) => b.length - a.length)
   const candidates = new Map<number, DelegatedWorker>()
   const managed = new Set<number>()
   const interactive = new Set<number>()
   for (const row of processes.values()) {
-    const job = inspect(row.command.normalize('NFC'), paths)
+    const job = inspect(row.command, paths)
     if (job === 'managed') managed.add(row.pid)
     else if (job === 'session') interactive.add(row.pid)
     else if (job) {
@@ -269,12 +311,25 @@ export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: str
   return [...roots.values()].sort((a, b) => b.startedAt - a.startedAt || a.pid - b.pid)
 }
 
+function isUtf8Locale(value?: string): boolean {
+  const lower = (value ?? '').toLowerCase()
+  return lower.includes('utf-8') || lower.includes('utf8')
+}
+
+export function psEnvironment(baseEnv: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv | undefined {
+  if (platform !== 'darwin') return undefined
+  const env = { ...baseEnv }
+  if (env.LC_ALL && !isUtf8Locale(env.LC_ALL)) delete env.LC_ALL
+  if (!isUtf8Locale(env.LC_ALL) && !isUtf8Locale(env.LC_CTYPE)) env.LC_CTYPE = 'UTF-8'
+  return env
+}
+
 export async function scanLocalDelegatedWorkers(knownWorkspacePaths: string[], signal?: AbortSignal): Promise<DelegatedWorker[]> {
   if (process.platform === 'win32') return []
   signal?.throwIfAborted()
   try {
     const output = await new Promise<string>((resolve, reject) => {
-      execFile('ps', ['-axo', 'pid=,ppid=,etime=,command='], { timeout: 1500, maxBuffer: 2 * 1024 * 1024, signal },
+      execFile('ps', ['-axo', 'pid=,ppid=,etime=,command='], { timeout: 1500, maxBuffer: 2 * 1024 * 1024, signal, env: psEnvironment() },
         (error, stdout) => error ? reject(error) : resolve(stdout))
     })
     signal?.throwIfAborted()

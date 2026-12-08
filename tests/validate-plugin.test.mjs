@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseDelegatedWorkers, parseEtime, formatElapsed } from '../worker/delegated.ts'
+import { decodePsVis, psEnvironment, parseDelegatedWorkers, parseEtime, formatElapsed } from '../worker/delegated.ts'
 import { mountPanel } from '../panel/panel.js'
 import { mountEditor } from '../editor/editor.js'
 import { DEFAULT_STAGE_DOC, normalizeStageDoc, decodeStageDoc, encodeStageDoc, mergeStageDoc } from '../editor/sync.js'
@@ -164,7 +164,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.3.3')
+  assert.equal(manifest.version, '0.3.4')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
     ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed']
@@ -1228,6 +1228,46 @@ test('delegated process elapsed time supports ps day, hour, and minute forms and
   }
 })
 
+test('delegated workers recover Korean folder names including 0xA0 octal escapes from C locale ps output', () => {
+  for (const [line, workdir, folderName] of [
+    [
+      '34680  3989       06:46 /bin/bash /tools/run-worker.sh codex write /Users/demo/Workspace/M-jM-0M^\\M-lM^]M-8 M-lM^^M^PM-kM-#M^L/sample/M-jM-0M^\\M-lM^]M-8M-mM^LM^PM-jM-0\\240 /tmp/scratch/task_prompt.txt',
+      '/Users/demo/Workspace/개인 자료/sample/개인판갠', '개인판갠'
+    ],
+    [
+      '34681  3989       02:15 /bin/bash /tools/run-worker.sh claude readonly /work/M-mM^TM^DM-k\\240M^HM-l\\240\\240M-mM^EM^LM-lM^]M-4M-lM^EM^X /tmp/prompt.md',
+      '/work/프레젠테이션', '프레젠테이션'
+    ]
+  ]) {
+    const workers = parseDelegatedWorkers(line, [])
+    assert.equal(workers.length, 1)
+    assert.equal(workers[0].workdir, workdir)
+    assert.equal(workers[0].folderName, folderName)
+  }
+})
+
+test('ps decoding preserves ASCII meta lookalikes, standalone \\240, mixed prefixes, and UTF-8 BOM', () => {
+  const command = '--flag M-1 M-a path/M-2/file a\\b\\240c'
+  assert.equal(decodePsVis(command), command)
+  assert.equal(decodePsVis('--prefix=M-1M-jM-0M^\\M-lM^]M-8'), '--prefix=M-1개인')
+  assert.equal(decodePsVis('M-oM-;M-?'), '\uFEFF')
+})
+
+test('psEnvironment clears non-UTF-8 LC_ALL overrides and sets UTF-8 on darwin', () => {
+  assert.deepEqual(psEnvironment({ LC_ALL: 'C', PATH: '/usr/bin' }, 'darwin'), {
+    LC_CTYPE: 'UTF-8', PATH: '/usr/bin'
+  })
+  assert.deepEqual(psEnvironment({ LC_ALL: 'POSIX' }, 'darwin'), { LC_CTYPE: 'UTF-8' })
+  assert.deepEqual(psEnvironment({ LC_ALL: 'en_US.ISO8859-1', LC_CTYPE: 'ISO8859-1' }, 'darwin'), {
+    LC_CTYPE: 'UTF-8'
+  })
+  assert.deepEqual(psEnvironment({ LC_ALL: 'C.UTF-8', LC_CTYPE: 'C' }, 'darwin'), {
+    LC_ALL: 'C.UTF-8', LC_CTYPE: 'C'
+  })
+  assert.deepEqual(psEnvironment({ LC_CTYPE: 'ko_KR.UTF-8' }, 'darwin'), { LC_CTYPE: 'ko_KR.UTF-8' })
+  assert.equal(psEnvironment({ LC_ALL: 'C' }, 'linux'), undefined)
+})
+
 test('delegated wrappers resolve the longest matching spaced workspace path across Unicode forms', () => {
   const base = '/work/개인 자료'
   const project = base + ' 복사본'
@@ -1605,7 +1645,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
-  assert.ok(readme.includes('v0.3.3'))
+  assert.ok(readme.includes('v0.3.4'))
   assert.ok(readme.includes('#worker-badge'))
   assert.ok(readme.includes('orca plugin install conlabx1/snow-miku-orca'))
   assert.ok(readme.includes('## Artwork Notice'))
