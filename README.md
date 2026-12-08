@@ -1,6 +1,6 @@
 # Snow Miku for Orca
 
-Snow Miku v0.3.0 brings an illustrated workspace stage to Orca's central editor, solo Snow Princess Miku artwork to the right sidebar, and new glacier sapphire and aurora indigo palettes to the app and terminal. Requires Orca `>= 1.4.291`.
+Snow Miku v0.3.1 fits the full Snow Princess Miku portrait into the right sidebar at any aspect ratio. The plugin also includes an illustrated workspace stage in the central editor and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
 ## Center Main Stage
 
@@ -28,7 +28,7 @@ A trusted worker (`worker/index.ts`) collects the roster for both the sidebar an
 
 ## Screenshots
 
-These screenshots show the sidebar and palettes from an earlier release. In v0.3.0 the illustrated duo appears in the center editor and the sidebar features solo Miku portraits.
+These screenshots show the sidebar and palettes from an earlier release. The current sidebar shows Miku alone, and the center editor shows Miku with a baby orca.
 
 Dark app and terminal with the earlier night panel:
 
@@ -64,7 +64,7 @@ Every terminal palette provides all 16 ANSI colors. The retuned Dark and Aurora 
 
 Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network requests:
 
-- `panel/assets/sidebar-night.webp` shows Snow Princess Miku holding her crystal scepter under the aurora. In `panel/assets/sidebar-day.webp` she smiles and raises a hand against the snow. `Auto` follows Orca theme changes, and `Night` or `Day` selects a portrait manually.
+- The night portrait shows 2019 Snow Princess Miku holding her crystal scepter under the aurora. The day portrait shows her stepping across sunlit snow. Both fit from head to boots. Tall panels blend the top edge into the sky, and wider panels blend the side edges into the sky and snow. `Auto` follows Orca theme changes, and `Night` or `Day` selects a portrait manually.
 - Deterministic CSS/SVG snowfall, frost crystals, Miku mint musical notes (`♪` / `♫`), and aurora ribbon overlays with intensity (`Light`, `Normal`, `Heavy`) and On/Off toggles
 - Unified agent roster: agents in the current workspace, dispatched Orca workers (a `worker` badge plus the `task.title` as a subtitle), and active agents in other workspaces or child worktrees (a workspace name chip)
 - Rows are sorted by urgency (`working`, then `waiting` or `blocked`, then `done`), with current workspace rows and workers first
@@ -86,9 +86,9 @@ The Node suite checks the manifest, theme contrast, image dimensions and sizes, 
 
 ## Artwork Notice
 
-The icon and cover in `assets/`, the solo sidebar portraits in `panel/assets/`, and the Main Stage scenes in `editor/assets/` use AI-generated artwork created for this plugin. The sidebar portraits are cropped and blended from source illustrations. The wide night scene uses the cover illustration.
+The icon and cover in `assets/`, the full-body solo sidebar portraits in `panel/assets/`, and the Main Stage scenes in `editor/assets/` use AI-generated artwork created for this plugin. The wide night scene uses the cover illustration.
 
-이 플러그인은 AI로 제작한 그림을 `assets/`의 아이콘과 커버, `panel/assets/`의 사이드바 단독 초상화, `editor/assets/`의 메인 스테이지 장면에 사용합니다. 사이드바 초상화는 원본 그림에서 미쿠를 중심으로 잘라 배경과 합성했고, 야간 와이드 장면에는 커버 그림을 사용했습니다.
+이 플러그인을 위해 AI로 제작한 그림을 `assets/`의 아이콘과 커버, `panel/assets/`의 사이드바용 미쿠 단독 전신화, `editor/assets/`의 메인 스테이지 장면에 사용합니다. 메인 스테이지의 가로형 야간 장면에는 커버 그림을 사용했습니다.
 
 You can swap any bundled image with artwork generated locally in ComfyUI or your own hand-drawn assets at any time.
 
@@ -101,7 +101,7 @@ Keep the bundled filenames, dimensions, and formats when replacing images. The c
 1. `assets/icon.png` is a 256x256 PNG, up to 256 KiB.
 2. `assets/cover.jpg` is a 1600x1000 JPEG, up to 1024 KiB.
 3. The two PNG screenshots in `assets/screenshots/` are 1600x1000, up to 1536 KiB each.
-4. `panel/assets/sidebar-night.webp` and `panel/assets/sidebar-day.webp` are 896x1200 WebP portraits. Leave the upper third open for the HUD.
+4. `panel/assets/sidebar-night.webp` and `panel/assets/sidebar-day.webp` are 720x1280 (9:16) full-body solo portraits, up to 350 KB each. Leave sky above Miku for the HUD and keep her boots inside the frame.
 5. `editor/assets/main-night-wide.webp` is a 1600x1000 WebP. Keep the characters on the right so the HUD can occupy the upper left.
 6. `editor/assets/main-night-portrait.webp` and `editor/assets/main-day-portrait.webp` are 896x1200 WebP scenes, framed for a split view. Keep all five WebP backdrops under 350 KB each.
 

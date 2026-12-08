@@ -163,7 +163,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.3.0')
+  assert.equal(manifest.version, '0.3.1')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
     ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed']
@@ -382,8 +382,8 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
 
   const scenes = {
     panel: [
-      ['backdrop-night', 'sidebar-night.webp', 896, 1200],
-      ['backdrop-day', 'sidebar-day.webp', 896, 1200]
+      ['backdrop-night', 'sidebar-night.webp', 720, 1280],
+      ['backdrop-day', 'sidebar-day.webp', 720, 1280]
     ],
     editor: [
       ['backdrop-night-wide', 'main-night-wide.webp', 1600, 1000],
@@ -411,6 +411,25 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
     .filter((file) => /\.(?:png|jpe?g|webp|avif|svg|gif)$/i.test(file))
   const totalImageBytes = imageFiles.reduce((total, file) => total + fs.statSync(path.join(ROOT, file)).size, 0)
   assert.ok(totalImageBytes <= 8 * 1024 * 1024, `Total plugin images ${totalImageBytes} exceed 8 MB`)
+})
+
+test('sidebar contains the portrait and feathers the exposed edges on each side of 9/16', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
+  const base = css.match(/^\.backdrop\s*\{([^}]+)\}/m)
+  const narrow = css.match(/@media\s*\(max-aspect-ratio:\s*9\s*\/\s*16\)\s*\{\s*\.backdrop\s*\{([^}]+)\}/)
+  assert.ok(base && narrow, 'Expected base and narrow sidebar backdrop rules')
+  const layouts = [
+    [base[1], 'height: 100%', 'to right, transparent 0%, #000 12%, #000 88%, transparent 100%'],
+    [narrow[1], 'width: 100%', 'to bottom, transparent 0%, rgba(0, 0, 0, 0.35) 10%, rgba(0, 0, 0, 0.85) 20%, #000 28%, #000 100%']
+  ]
+  for (const [rule, size, feather] of layouts) {
+    const declarations = rule.split(';').map(line => line.trim().replace(/\s+/g, ' '))
+    assert.ok(declarations.includes(size), size)
+    assert.ok(declarations.includes('object-fit: contain'), 'Expected the entire portrait to fit')
+    for (const property of ['mask-image', '-webkit-mask-image']) {
+      assert.ok(declarations.includes(`${property}: linear-gradient(${feather})`), `Expected ${property} with ${feather}`)
+    }
+  }
 })
 
 test('icon theme maps only to existing safe SVG files', () => {

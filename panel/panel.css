@@ -49,43 +49,63 @@ html, body {
   min-height: 0;
   overflow: hidden;
   isolation: isolate;
-  background: #0d1e26;
+  background-color: var(--zenith);
+  background-image: linear-gradient(180deg, var(--zenith) 50%, var(--horizon) 66%, var(--snowfield) 75%, var(--foreground-snow) 100%);
+  background-position: center bottom;
+  background-repeat: no-repeat;
+  background-size: 100% min(100%, calc(100vw * 16 / 9));
 }
 
 #stage.scene-night {
-  background: linear-gradient(180deg, #09151c 0%, #0d1e26 55%, #0d1e28 100%);
+  --zenith: #0e1e3a;
+  --horizon: #5f8ab7;
+  --snowfield: #c4daec;
+  --foreground-snow: #d5e5f3;
 }
 
 #stage.scene-day {
-  background: linear-gradient(180deg, #e2f1fb 0%, #ecf7fd 55%, #e9f6fc 100%);
+  --zenith: #def0f9;
+  --horizon: #dcedf6;
+  --snowfield: #dcebf4;
+  --foreground-snow: #e9eff5;
 }
 
 .backdrop {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  top: auto;
+  bottom: 0;
+  left: 50%;
+  right: auto;
+  width: auto;
   height: 100%;
-  object-fit: cover;
+  max-width: 100%;
+  transform: translateX(-50%);
+  object-fit: contain;
   object-position: center bottom;
   opacity: 0;
   transition: none;
   user-select: none;
   pointer-events: none;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%);
 }
 
 #stage.is-animated .backdrop {
   transition: opacity 900ms ease;
 }
 
-@media (max-aspect-ratio: 3/4) {
+@media (max-aspect-ratio: 9/16) {
   .backdrop {
-    top: auto;
+    left: 0;
+    right: 0;
+    transform: none;
+    width: 100%;
     height: auto;
     max-height: 100%;
     object-fit: contain;
     object-position: center bottom;
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 10%, #000 100%);
-    mask-image: linear-gradient(to bottom, transparent 0%, #000 10%, #000 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.35) 10%, rgba(0, 0, 0, 0.85) 20%, #000 28%, #000 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.35) 10%, rgba(0, 0, 0, 0.85) 20%, #000 28%, #000 100%);
   }
 }
 
