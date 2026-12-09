@@ -1,5 +1,5 @@
 import { assert, mockEditorHost, test } from 'orca/testing'
-import { DEFAULT_STAGE_DOC, encodeStageDoc, normalizeStageDoc, startStageSession } from './sync.js'
+import { DEFAULT_STAGE_DOC, encodeStageDoc, mergeStageDoc, normalizeStageDoc, startStageSession } from './sync.js'
 
 test('loads a stage and retains fields written by other versions', async () => {
   const extras = { costumes: ['winter'], display: { sparkle: true } }
@@ -90,6 +90,45 @@ test('workers scope survives saves and outside edits, and unknown scopes use all
   } finally {
     host.dispose()
   }
+})
+
+test('roster height normalizes finite numbers and survives a save and reload', async () => {
+  for (const [value, expected] of [[0, 48], [48, 48], [116.4, 116], [116.5, 117], [600, 600], [999, 600]]) {
+    assert.equal(normalizeStageDoc({ rosterHeight: value }).rosterHeight, expected)
+  }
+  for (const rosterHeight of [undefined, null, '116', false, [], {}, NaN, Infinity, -Infinity]) {
+    assert.deepEqual(normalizeStageDoc({ rosterHeight }), DEFAULT_STAGE_DOC)
+  }
+  const host = mockEditorHost({ text: '{}' })
+  try {
+    const session = await startStageSession(host.orca.document)
+    session.change({ ...session.value, rosterHeight: 200.7 })
+    await host.flush()
+    const expected = { ...DEFAULT_STAGE_DOC, rosterHeight: 201 }
+    assert.deepEqual(JSON.parse(host.text ?? ''), expected)
+    session.dispose()
+    const reopened = await startStageSession(host.orca.document)
+    assert.deepEqual(reopened.value, expected)
+    reopened.change({ ...reopened.value, rosterHeight: null })
+    await host.flush()
+    assert.deepEqual(JSON.parse(host.text ?? ''), DEFAULT_STAGE_DOC)
+    reopened.dispose()
+  } finally {
+    host.dispose()
+  }
+})
+
+test('roster height merges local and outside additions, edits and resets', () => {
+  const local = { rosterHeight: 200 }
+  const outside = { rosterHeight: 250 }
+  const reset = { rosterHeight: null }
+  const note = { note: 'keep' }
+  assert.deepEqual(mergeStageDoc({}, note, local), { ...DEFAULT_STAGE_DOC, ...note, ...local })
+  assert.deepEqual(mergeStageDoc({}, outside, note), { ...DEFAULT_STAGE_DOC, ...note, ...outside })
+  assert.deepEqual(mergeStageDoc(local, outside, { rosterHeight: 275 }), { ...DEFAULT_STAGE_DOC, rosterHeight: 275 })
+  assert.deepEqual(mergeStageDoc(local, outside, { ...local, ...note }), { ...DEFAULT_STAGE_DOC, ...note, ...outside })
+  assert.deepEqual(mergeStageDoc(local, { ...outside, ...note }, reset), { ...DEFAULT_STAGE_DOC, ...note })
+  assert.deepEqual(mergeStageDoc(local, reset, { ...local, ...note }), { ...DEFAULT_STAGE_DOC, ...note })
 })
 
 test('disposing a session detaches replacements and cancels pending edits', async () => {

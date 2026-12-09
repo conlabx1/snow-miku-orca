@@ -3,13 +3,15 @@ import { connectStoredPrefs } from '../shared/storage.js'
 import { normalizeStageDoc } from '../editor/sync.js'
 
 function decodePrefs(stored) {
-  const { scene, snowEnabled, snowIntensity, rosterScope, hudCollapsed } =
+  const { scene, snowEnabled, snowIntensity, rosterScope, hudCollapsed, rosterHeight } =
     normalizeStageDoc({ ...stored, scene: stored?.backdropMode })
-  return { scene, snowEnabled, snowIntensity, rosterScope, hudCollapsed }
+  return { scene, snowEnabled, snowIntensity, rosterScope, hudCollapsed, rosterHeight: rosterHeight ?? null }
 }
 
-function encodePrefs({ scene, ...rest }) {
-  return { ...rest, backdropMode: scene }
+function encodePrefs({ scene, rosterHeight, ...rest }) {
+  const stored = { ...rest, backdropMode: scene }
+  if (typeof rosterHeight === 'number') stored.rosterHeight = rosterHeight
+  return stored
 }
 
 export function mountPanel(window, document) {

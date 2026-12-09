@@ -2,6 +2,10 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.2
+
+Drag the resize bar below the agent list in either the sidebar panel or `.snowmiku` Main Stage to adjust its height, double-click (or press Home) to restore the default size, or use Up and Down arrow keys to step it in 16px increments. Custom heights persist in plugin storage and `.snowmiku` documents.
+
 ## Changes in v0.4.1
 
 Sidebar scene switches now reveal the incoming portrait immediately while cross-fading over 900ms, and initial startup waits for stored panel preferences before enabling scene transitions so saved Day mode renders without an initial flash.

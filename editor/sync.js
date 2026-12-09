@@ -16,11 +16,16 @@ function limitText(value, maxLength) {
   return value.slice(0, last >= 0xd800 && last <= 0xdbff ? maxLength - 1 : maxLength)
 }
 
+export function normalizeRosterHeight(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  return Math.max(48, Math.min(600, Math.round(value)))
+}
+
 export function normalizeStageDoc(doc) {
   const source = doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : {}
   const defaults = DEFAULT_STAGE_DOC
   const title = typeof source.title === 'string' ? limitText(source.title.trim(), 80).trimEnd() : ''
-  return {
+  const normalized = {
     ...defaults,
     ...source,
     schemaVersion: 1,
@@ -32,6 +37,10 @@ export function normalizeStageDoc(doc) {
     hudCollapsed: typeof source.hudCollapsed === 'boolean' ? source.hudCollapsed : defaults.hudCollapsed,
     note: typeof source.note === 'string' ? limitText(source.note, 240) : defaults.note
   }
+  const height = normalizeRosterHeight(source.rosterHeight)
+  if (height === undefined) delete normalized.rosterHeight
+  else normalized.rosterHeight = height
+  return normalized
 }
 
 export function decodeStageDoc(content) {

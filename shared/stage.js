@@ -1,4 +1,6 @@
-export function mountStage(window, document, { initial, nightIds, dayId, setPrefs, deferAnimation = false }) {
+import { normalizeRosterHeight } from '../editor/sync.js';
+
+export function mountStage(window, document, { initial, nightIds, dayId, setPrefs, deferAnimation = false, maxRosterRatio = 0.65 }) {
   var INTENSITY = { light: [14, 4], normal: [28, 8], heavy: [46, 14] };
   var MOOD_LABEL = { working: 'Working', waiting: 'Waiting', done: 'Done', idle: 'Idle' };
   var STATUS_SET = ['working', 'waiting', 'blocked', 'done'];
@@ -16,6 +18,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   var builtSnowKey = null;
   var syncTimer = 0;
   let disposed = false;
+  let dragCleanup = null;
   const cleanups = [];
   const rowNodes = new Map();
   const expandedDelegated = new Set();
@@ -48,6 +51,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   const dayImage = $(dayId);
   var snowLayer = $('snow-layer');
   var agentList = $('agent-list');
+  var resizeHandle = $('roster-resize');
   var moodBadge = $('mood-badge');
   var workerBadge = $('worker-badge');
   var rosterCount = $('roster-count');
@@ -198,6 +202,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     hud.classList.toggle('is-collapsed', prefs.hudCollapsed);
     collapseBtn.setAttribute('aria-expanded', String(!prefs.hudCollapsed));
     collapseBtn.setAttribute('aria-label', prefs.hudCollapsed ? 'Expand agents and controls' : 'Collapse agents and controls');
+    applyRosterHeight(prefs.rosterHeight);
     applyScene();
     buildSnow();
     renderAgents();
@@ -209,6 +214,107 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
 
   function finite(v) {
     return typeof v === 'number' && isFinite(v);
+  }
+
+  function clampRosterHeight(value) {
+    return normalizeRosterHeight(value) ?? null;
+  }
+
+  function maxRosterHeight() {
+    return Math.max(48, Math.min(600, Math.round((window.innerHeight || 800) * maxRosterRatio)));
+  }
+
+  function currentRosterHeight() {
+    const base = clampRosterHeight(prefs.rosterHeight);
+    if (base !== null) return base;
+    const measured = agentList.getBoundingClientRect?.()?.height;
+    return finite(measured) && measured > 0 ? Math.round(measured) : 116;
+  }
+
+  function applyRosterHeight(height, maxH = maxRosterHeight()) {
+    const h = clampRosterHeight(height);
+    resizeHandle?.setAttribute('aria-valuemax', String(maxH));
+    if (h !== null) {
+      hud.style.setProperty('--roster-height', h + 'px');
+      hud.classList.add('has-custom-height');
+      resizeHandle?.setAttribute('aria-valuenow', String(Math.min(h, maxH)));
+    } else {
+      if (typeof hud.style.removeProperty === 'function') hud.style.removeProperty('--roster-height');
+      else hud.style.setProperty('--roster-height', '');
+      hud.classList.remove('has-custom-height');
+      resizeHandle?.removeAttribute?.('aria-valuenow');
+    }
+  }
+
+  function isResizeDisabled() {
+    return !resizeHandle || resizeHandle.getAttribute('aria-disabled') === 'true';
+  }
+
+  function startRosterResize(event) {
+    if (disposed || isResizeDisabled() || (event?.button !== undefined && event.button !== 0)) return;
+    event?.preventDefault?.();
+    dragCleanup?.();
+    const startY = finite(event?.clientY) ? event.clientY : 0;
+    const maxH = maxRosterHeight();
+    applyRosterHeight(prefs.rosterHeight, maxH);
+    const startH = Math.max(48, Math.min(maxH, currentRosterHeight()));
+    let currentH = startH;
+    let moved = false;
+    const pointerId = event?.pointerId;
+    if (pointerId !== undefined) {
+      try { resizeHandle.setPointerCapture?.(pointerId); } catch { /* Window listeners still track the drag. */ }
+    }
+    hud.classList.add('is-resizing');
+    document.body.classList.add('is-resizing');
+
+    function endDrag(save) {
+      if (dragCleanup !== onCancel) return;
+      dragCleanup = null;
+      window.removeEventListener?.('pointermove', onMove);
+      window.removeEventListener?.('pointerup', onUp);
+      window.removeEventListener?.('pointercancel', onCancel);
+      if (pointerId !== undefined) {
+        try { resizeHandle.releasePointerCapture?.(pointerId); } catch { /* Capture may already be lost. */ }
+      }
+      hud.classList.remove('is-resizing');
+      document.body.classList.remove('is-resizing');
+      if (disposed) return;
+      if (save && moved) setPrefs({ rosterHeight: currentH });
+      else applyRosterHeight(prefs.rosterHeight);
+    }
+
+    function matchesPointer(e) {
+      return e?.pointerId === undefined || pointerId === undefined || e.pointerId === pointerId;
+    }
+    function onMove(e) {
+      if (dragCleanup !== onCancel || !matchesPointer(e)) return;
+      if (disposed) return endDrag(false);
+      const dy = (finite(e?.clientY) ? e.clientY : startY) - startY;
+      if (Math.abs(dy) >= 1) moved = true;
+      currentH = Math.max(48, Math.min(maxH, Math.round(startH + dy)));
+      applyRosterHeight(currentH);
+    }
+    function onUp(e) { if (matchesPointer(e)) endDrag(true); }
+    function onCancel(e) { if (matchesPointer(e)) endDrag(false); }
+    dragCleanup = onCancel;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function resizeRosterByKey(event) {
+    if (disposed || isResizeDisabled()) return;
+    if (event.key === 'Home' || event.key === '0') {
+      event.preventDefault?.();
+      setPrefs({ rosterHeight: null });
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault?.();
+      const delta = event.key === 'ArrowDown' ? 16 : -16;
+      const maxH = maxRosterHeight();
+      const baseH = Math.min(maxH, currentRosterHeight());
+      const nextH = Math.max(48, Math.min(maxH, baseH + delta));
+      setPrefs({ rosterHeight: nextH });
+    }
   }
 
   function compareText(a, b) {
@@ -1028,6 +1134,11 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
 
   listen(snowBtn, 'click', function () { setPrefs({ snowEnabled: !prefs.snowEnabled }); });
   listen(collapseBtn, 'click', function () { setPrefs({ hudCollapsed: !prefs.hudCollapsed }); });
+  listen(resizeHandle, 'pointerdown', startRosterResize);
+  listen(resizeHandle, 'dblclick', () => {
+    if (!disposed && !isResizeDisabled()) setPrefs({ rosterHeight: null });
+  });
+  listen(resizeHandle, 'keydown', resizeRosterByKey);
   intensityBtns.forEach(function (b) {
     listen(b, 'click', function () { setPrefs({ snowIntensity: b.getAttribute('data-intensity'), snowEnabled: true }); });
   });
@@ -1063,12 +1174,14 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       if (disposed) return;
       const changedScope = prefs.rosterScope !== next.rosterScope;
       const changedVisuals = prefs.scene !== next.scene || prefs.hudCollapsed !== next.hudCollapsed ||
-        prefs.snowEnabled !== next.snowEnabled || prefs.snowIntensity !== next.snowIntensity;
+        prefs.snowEnabled !== next.snowEnabled || prefs.snowIntensity !== next.snowIntensity ||
+        prefs.rosterHeight !== next.rosterHeight;
       prefs = next;
       if (changedVisuals || changedScope) applyPrefs();
     },
     dispose() {
       if (disposed) return;
+      dragCleanup?.();
       disposed = true;
       window.clearTimeout(syncTimer);
       window.clearTimeout(celebrateTimer);
@@ -1083,6 +1196,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       agents.clear();
       workerItems.clear();
     },
-    enableAnimation
+    enableAnimation,
+    cancelRosterResize() { dragCleanup?.(); }
   };
 }

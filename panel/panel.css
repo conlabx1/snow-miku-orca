@@ -307,6 +307,9 @@ html, body {
   left: 8px;
   right: 8px;
   z-index: 3;
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  scrollbar-width: thin;
   padding: 6px 8px;
   border: 1px solid var(--hud-border);
   border-radius: var(--orca-radius, 10px);
@@ -434,6 +437,31 @@ html, body {
   overflow-y: auto;
   scrollbar-width: thin;
 }
+
+#hud.has-custom-height #agent-list { max-height: min(var(--roster-height), 65vh); }
+#hud.is-resizing #agent-list { min-height: min(var(--roster-height), 65vh); }
+body.is-resizing { cursor: ns-resize; user-select: none; }
+
+.roster-resize {
+  display: grid;
+  place-items: center;
+  height: 8px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.roster-resize::after {
+  content: "";
+  width: 26px;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--hud-border);
+}
+.roster-resize:hover::after, .roster-resize:focus-visible::after, #hud.is-resizing .roster-resize::after {
+  width: 40px;
+  background: var(--mint);
+}
+.roster-resize:focus-visible { outline: 2px solid var(--orca-ring, var(--ring-fallback)); }
+.roster-resize.is-disabled { cursor: default; opacity: 0.35; pointer-events: none; }
 
 .agent-row {
   display: flex;
@@ -576,7 +604,6 @@ body.theme-light .agent-row .pill-ws { border-color: rgba(16, 36, 58, 0.35); }
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  margin-top: 5px;
   padding-top: 5px;
   border-top: 1px solid var(--hud-border);
 }

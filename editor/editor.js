@@ -7,6 +7,7 @@ export async function mountEditor(window, document) {
   const note = document.getElementById('stage-note')
   const title = document.getElementById('stage-title')
   const titleInput = document.getElementById('stage-title-input')
+  const resizeHandle = document.getElementById('roster-resize')
   const feedback = document.getElementById('stage-feedback')
   const controls = [
     note, titleInput, document.getElementById('snow-toggle'), document.getElementById('hud-collapse'),
@@ -27,6 +28,7 @@ export async function mountEditor(window, document) {
     initial: DEFAULT_STAGE_DOC,
     nightIds: ['backdrop-night-wide', 'backdrop-night-portrait'],
     dayId: 'backdrop-day-portrait',
+    maxRosterRatio: 0.55,
     setPrefs: change
   })
 
@@ -40,6 +42,19 @@ export async function mountEditor(window, document) {
     isReadOnly = readOnly
     if (isReadOnly && editingTitle) finishTitle(false)
     for (const control of controls) control.disabled = isReadOnly
+    if (resizeHandle) {
+      resizeHandle.classList.toggle('is-disabled', isReadOnly)
+      if (isReadOnly) {
+        stage.cancelRosterResize()
+        resizeHandle.setAttribute('aria-disabled', 'true')
+        resizeHandle.tabIndex = -1
+        resizeHandle.removeAttribute?.('tabindex')
+      } else {
+        if (resizeHandle.removeAttribute) resizeHandle.removeAttribute('aria-disabled')
+        else resizeHandle.setAttribute('aria-disabled', 'false')
+        resizeHandle.tabIndex = 0
+      }
+    }
     title.classList.toggle('is-editable', !isReadOnly)
     title.tabIndex = isReadOnly ? -1 : 0
     if (isReadOnly) {
