@@ -70,17 +70,17 @@ html, body {
 }
 
 #stage.scene-night {
-  --zenith: #0e203b;
-  --horizon: #5f8ab7;
-  --snowfield: #c4daec;
-  --foreground-snow: #d5e5f3;
+  --zenith: #1c304c;
+  --horizon: #507ab0;
+  --snowfield: #d2e4f4;
+  --foreground-snow: #cadaed;
 }
 
 #stage.scene-day {
-  --zenith: #ddf0f9;
-  --horizon: #dcedf6;
-  --snowfield: #dcebf4;
-  --foreground-snow: #e9eff5;
+  --zenith: #e2f3fb;
+  --horizon: #c6e4f4;
+  --snowfield: #ecf5fa;
+  --foreground-snow: #ecf2f8;
 }
 
 #celestial-backdrop {
