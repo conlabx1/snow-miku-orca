@@ -63,6 +63,7 @@ export function mountStage(window, document, {
   var nameEl = $('workspace-name');
   var branchEl = $('workspace-branch');
   var collapseBtn = $('hud-collapse');
+  const controlsToggleBtn = $('controls-toggle');
   var snowBtn = $('snow-toggle');
   var intensityBtns = document.querySelectorAll('[data-intensity]');
   var backdropBtns = document.querySelectorAll('[data-backdrop]');
@@ -207,6 +208,14 @@ export function mountStage(window, document, {
     hud.classList.toggle('is-collapsed', prefs.hudCollapsed);
     collapseBtn.setAttribute('aria-expanded', String(!prefs.hudCollapsed));
     collapseBtn.setAttribute('aria-label', prefs.hudCollapsed ? 'Expand agents and controls' : 'Collapse agents and controls');
+    const controlsCollapsed = prefs.controlsCollapsed === true;
+    hud.classList.toggle('is-controls-collapsed', controlsCollapsed);
+    if (controlsToggleBtn) {
+      const controlsLabel = controlsCollapsed ? 'Show stage controls' : 'Hide stage controls';
+      controlsToggleBtn.setAttribute('aria-expanded', String(!controlsCollapsed));
+      controlsToggleBtn.setAttribute('aria-label', controlsLabel);
+      controlsToggleBtn.title = controlsLabel;
+    }
     applyRosterHeight(prefs.rosterHeight);
     applyHudOpacity(prefs.hudOpacity);
     applyScene();
@@ -1178,6 +1187,10 @@ export function mountStage(window, document, {
 
   listen(snowBtn, 'click', function () { setPrefs({ snowEnabled: !prefs.snowEnabled }); });
   listen(collapseBtn, 'click', function () { setPrefs({ hudCollapsed: !prefs.hudCollapsed }); });
+  listen(controlsToggleBtn, 'click', function () {
+    if (controlsToggleBtn?.disabled) return;
+    setPrefs({ controlsCollapsed: prefs.controlsCollapsed !== true });
+  });
   listen(opacityInput, 'input', () => {
     if (opacityInput.disabled) return;
     const next = clampHudOpacity(Number(opacityInput.value));
@@ -1240,6 +1253,7 @@ export function mountStage(window, document, {
       if (disposed) return;
       const changedScope = prefs.rosterScope !== next.rosterScope;
       const changedVisuals = prefs.scene !== next.scene || prefs.hudCollapsed !== next.hudCollapsed ||
+        Boolean(prefs.controlsCollapsed) !== Boolean(next.controlsCollapsed) ||
         prefs.snowEnabled !== next.snowEnabled || prefs.snowIntensity !== next.snowIntensity ||
         prefs.rosterHeight !== next.rosterHeight || prefs.hudOpacity !== next.hudOpacity;
       prefs = next;

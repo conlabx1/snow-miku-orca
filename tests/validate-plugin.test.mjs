@@ -167,7 +167,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.6')
+  assert.equal(manifest.version, '0.4.7')
   assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
@@ -938,6 +938,50 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
 
 const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve))
 
+test('both frame headers place the stage controls toggle immediately before the HUD collapse button', () => {
+  for (const frame of ['panel', 'editor']) {
+    const html = fs.readFileSync(path.join(ROOT, frame, 'index.html'), 'utf8')
+    const headerPattern = frame === 'panel'
+      ? /<header class="hud-row">([\s\S]*?)<\/header>/
+      : /<div class="masthead">([\s\S]*?)<\/div>\s*<div class="roster-header">/
+    const header = html.match(headerPattern)?.[1]
+    assert.ok(header, frame)
+    const toggle = header.match(/(<button\b[^>]*\bid="controls-toggle"[^>]*>)([\s\S]*?)<\/button>/)
+    assert.ok(toggle, frame)
+    assert.match(toggle[2], /<svg\b[^>]*aria-hidden="true"/)
+    assert.match(header.slice(toggle.index + toggle[0].length), /^\s*<button\b[^>]*\bid="hud-collapse"/)
+    const attributes = new Set(toggle[1].match(/[\w-]+="[^"]*"/g))
+    for (const attribute of ['class="icon-btn"', 'type="button"', 'aria-expanded="true"', 'aria-controls="controls"',
+      'aria-label="Hide stage controls"', 'title="Hide stage controls"']) {
+      assert.ok(attributes.has(attribute), frame + ' needs ' + attribute)
+    }
+    if (frame === 'editor') {
+      const beforeNote = html.match(/<div id="controls"([\s\S]*?)<label class="note">/)
+      assert.ok(beforeNote, frame)
+      const nestedGroups = [...beforeNote[1].matchAll(/<div\b/g)].length
+      assert.equal([...beforeNote[1].matchAll(/<\/div>/g)].length, nestedGroups + 1, 'Note follows the controls group')
+    }
+  }
+})
+
+test('both frames scope chevron rotation and collapse only the stage controls group', () => {
+  for (const [frame, color] of [['panel', '--seg-on-bg'], ['editor', '--mint']]) {
+    const css = fs.readFileSync(path.join(ROOT, frame, frame + '.css'), 'utf8')
+    assert.ok(declarations(css, '#hud.is-collapsed #hud-collapse svg').includes('transform:rotate(180deg)'))
+    assert.doesNotMatch(css, /#hud\.is-collapsed\s+\.icon-btn\s+svg\b/)
+    const hidden = ['#hud.is-collapsed #hud-body']
+    if (frame === 'editor') hidden.push('#hud.is-collapsed .scope')
+    hidden.push('#hud.is-collapsed #controls-toggle')
+    assert.ok(declarations(css, hidden.join(', ')).includes('display:none'))
+    assert.ok(declarations(css, '#hud.is-controls-collapsed #controls').includes('display:none'))
+    assert.ok(declarations(css, '#controls-toggle[aria-expanded="true"]').includes('color:var(' + color + ')'))
+    if (frame === 'editor') {
+      assert.ok(declarations(css, '#hud.is-controls-collapsed .note').includes('margin-top:4px'))
+      assert.ok(css.includes('.icon-btn:hover:not(:disabled)'))
+    }
+  }
+})
+
 test('both frames expose a labeled HUD opacity slider and percentage', () => {
   for (const [frame, initial] of [['panel', 85], ['editor', 90]]) {
     const html = fs.readFileSync(path.join(ROOT, frame, 'index.html'), 'utf8')
@@ -990,6 +1034,68 @@ function assertHudOpacity(frame, percent, alpha, blur) {
   assert.equal(frame.ids['hud-opacity'].getAttribute('aria-valuetext'), percent + '%')
   assert.equal(frame.ids['hud-opacity-value'].textContent, percent + '%')
 }
+
+function assertControlsCollapsed(frame, collapsed) {
+  const button = frame.ids['controls-toggle']
+  const label = collapsed ? 'Show stage controls' : 'Hide stage controls'
+  assert.equal(frame.ids.hud.classList.contains('is-controls-collapsed'), collapsed)
+  assert.equal(button.getAttribute('aria-expanded'), String(!collapsed))
+  assert.equal(button.getAttribute('aria-label'), label)
+  assert.equal(button.title, label)
+}
+
+test('panel stage controls toggle independently of the HUD and preserve other preferences', async () => {
+  const panel = mountFrame()
+  const key = 'snow-miku-stage-prefs'
+  const otherPrefs = {
+    backdropMode: 'day', snowEnabled: false, snowIntensity: 'heavy', rosterScope: 'workers',
+    hudCollapsed: false, rosterHeight: 180, hudOpacity: 70, extension: { version: 2 }
+  }
+  panel.storageReads[0].resolve(otherPrefs)
+  await flushMicrotasks()
+  const toggle = panel.ids['controls-toggle']
+  const collapse = panel.ids['hud-collapse']
+  assertControlsCollapsed(panel, false)
+  toggle.fire('click')
+  assertControlsCollapsed(panel, true)
+  assert.equal(collapse.getAttribute('aria-expanded'), 'true')
+  assert.equal(panel.ids.hud.classList.contains('is-collapsed'), false)
+  await flushMicrotasks()
+  for (const hudCollapsed of [true, false]) {
+    collapse.fire('click')
+    assertControlsCollapsed(panel, true)
+    assert.equal(collapse.getAttribute('aria-expanded'), String(!hudCollapsed))
+    assert.equal(panel.ids.hud.classList.contains('is-collapsed'), hudCollapsed)
+    await flushMicrotasks()
+  }
+  toggle.fire('click')
+  assertControlsCollapsed(panel, false)
+  assert.equal(collapse.getAttribute('aria-expanded'), 'true')
+  await flushMicrotasks()
+  assert.deepEqual(panel.storageWrites, [
+    { key, val: { ...otherPrefs, controlsCollapsed: true } },
+    { key, val: { ...otherPrefs, controlsCollapsed: true, hudCollapsed: true } },
+    { key, val: { ...otherPrefs, controlsCollapsed: true } },
+    { key, val: otherPrefs }
+  ])
+  panel.close()
+})
+
+test('panel stage controls reject malformed storage values and reset when the key is deleted', async () => {
+  const panel = mountFrame()
+  const key = 'snow-miku-stage-prefs'
+  panel.storageReads[0].resolve({ controlsCollapsed: true })
+  await flushMicrotasks()
+  assertControlsCollapsed(panel, true)
+  for (const stored of [{ controlsCollapsed: 'true' }, { controlsCollapsed: true }, null]) {
+    panel.triggerStorageChange({ key })
+    panel.storageReads.at(-1).resolve(stored)
+    await flushMicrotasks()
+    assertControlsCollapsed(panel, stored?.controlsCollapsed === true)
+  }
+  assert.deepEqual(panel.storageWrites, [])
+  panel.close()
+})
 
 test('panel HUD opacity previews live, commits once and resets to the theme', async () => {
   const panel = mountFrame()
@@ -2417,6 +2523,55 @@ test('editor document session renders replacements, saves controls and guards re
   assert.equal(onReplace, null)
 })
 
+test('editor saves stage controls visibility per document and follows replacements and read-only changes', async () => {
+  const base = { ...DEFAULT_STAGE_DOC, note: 'Keep this note', rosterHeight: 160, extra: 'keep' }
+  const hidden = { ...base, controlsCollapsed: true }
+  const edits = []
+  let replace
+  let metadata
+  const session = {
+    value: base, readOnly: false,
+    change(next) { this.value = next; edits.push(next) },
+    onReplace(fn) { replace = fn }, async flush() {}, dispose() {}
+  }
+  const frame = mountFrame({ frame: 'editor', documentApi: {
+    async session() { return session },
+    onDidChange(fn) { metadata = fn }
+  } })
+  const toggle = frame.ids['controls-toggle']
+  assert.equal(toggle.disabled, true)
+  await frame.ready
+  assert.equal(toggle.disabled, false)
+  assertControlsCollapsed(frame, false)
+  toggle.fire('click')
+  assertControlsCollapsed(frame, true)
+  toggle.fire('click')
+  assertControlsCollapsed(frame, false)
+  assert.deepEqual(edits, [hidden, base])
+
+  session.value = hidden
+  replace(hidden)
+  assertControlsCollapsed(frame, true)
+  session.readOnly = true
+  metadata({ readOnly: true })
+  assert.equal(toggle.disabled, true)
+  toggle.fire('click')
+  assertControlsCollapsed(frame, true)
+  session.value = base
+  replace(base)
+  assertControlsCollapsed(frame, false)
+  assert.equal(toggle.disabled, true)
+  assert.deepEqual(edits, [hidden, base])
+
+  session.readOnly = false
+  metadata({ readOnly: false })
+  assert.equal(toggle.disabled, false)
+  toggle.fire('click')
+  assert.deepEqual(edits, [hidden, base, hidden])
+  assert.equal(frame.storageWrites.length, 0)
+  frame.close()
+})
+
 test('the editor steps down from the displayed ceiling and saves drags at that ceiling', async () => {
   const session = {
     value: { ...DEFAULT_STAGE_DOC, rosterHeight: 600 },
@@ -3129,6 +3284,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.7'))
   assert.ok(readme.includes('## Changes in v0.4.6'))
   assert.ok(readme.includes('## Changes in v0.4.5'))
   assert.ok(readme.includes('## Changes in v0.4.4'))

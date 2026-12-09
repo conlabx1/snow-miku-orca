@@ -472,8 +472,10 @@ html, body {
   transition: transform 200ms ease;
 }
 
-#hud.is-collapsed .icon-btn svg { transform: rotate(180deg); }
-#hud.is-collapsed #hud-body { display: none; }
+#hud.is-collapsed #hud-collapse svg { transform: rotate(180deg); }
+#hud.is-collapsed #hud-body, #hud.is-collapsed #controls-toggle { display: none; }
+#hud.is-controls-collapsed #controls { display: none; }
+#controls-toggle[aria-expanded="true"] { color: var(--seg-on-bg); }
 
 #agent-list {
   list-style: none;

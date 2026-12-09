@@ -11,7 +11,7 @@ export async function mountEditor(window, document) {
   const feedback = document.getElementById('stage-feedback')
   const controls = [
     note, titleInput, document.getElementById('snow-toggle'), document.getElementById('hud-collapse'),
-    document.getElementById('hud-opacity'),
+    document.getElementById('controls-toggle'), document.getElementById('hud-opacity'),
     ...document.querySelectorAll('[data-intensity]'), ...document.querySelectorAll('[data-backdrop]'),
     ...document.querySelectorAll('[data-scope]')
   ]

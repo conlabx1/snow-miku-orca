@@ -48,6 +48,8 @@ export function normalizeStageDoc(doc) {
   const opacity = normalizeHudOpacity(source.hudOpacity)
   if (opacity === undefined) delete normalized.hudOpacity
   else normalized.hudOpacity = opacity
+  if (source.controlsCollapsed === true) normalized.controlsCollapsed = true
+  else delete normalized.controlsCollapsed
   return normalized
 }
 

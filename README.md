@@ -2,6 +2,10 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.7
+
+Use the sliders button in the right sidebar header or the Main Stage masthead to hide or show the stage controls. The live agent and worker roster stays visible with its resize handle. The sidebar saves this choice in its preferences. Main Stage saves it in each `.snowmiku` file and disables the button for read-only files.
+
 ## Changes in v0.4.6
 
 Use the HUD slider in the right sidebar or the `.snowmiku` Main Stage to set opacity from 0% to 100%. Lowering the slider reduces the glass blur. Below 45%, text turns dark for Day and light for Night. To restore the default, double-click the slider or its percentage, or press Backspace or Delete with the slider focused. The sidebar saves its setting in panel preferences, and each Main Stage document saves its own setting.

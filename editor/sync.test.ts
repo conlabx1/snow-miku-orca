@@ -174,6 +174,53 @@ test('HUD opacity merges concurrent additions, changes and resets', () => {
   assert.deepEqual(mergeStageDoc(base, { scene: 'night' }, { ...base, note: 'keep' }), expected)
 })
 
+test('controlsCollapsed is present only when the stage controls are hidden', () => {
+  assert.equal(Object.hasOwn(DEFAULT_STAGE_DOC, 'controlsCollapsed'), false)
+  assert.deepEqual(normalizeStageDoc({ controlsCollapsed: true }), { ...DEFAULT_STAGE_DOC, controlsCollapsed: true })
+  assert.deepEqual(normalizeStageDoc({}), DEFAULT_STAGE_DOC)
+  for (const controlsCollapsed of [false, undefined, null, 0, 1, 'true', 'false', [], {}]) {
+    assert.deepEqual(normalizeStageDoc({ controlsCollapsed }), DEFAULT_STAGE_DOC)
+  }
+})
+
+test('a stage saves hidden controls, reloads them and restores the expanded default', async () => {
+  const host = mockEditorHost({ text: '{"note":"keep","rosterHeight":120}' })
+  const expanded = { ...DEFAULT_STAGE_DOC, note: 'keep', rosterHeight: 120 }
+  const hidden = { ...expanded, controlsCollapsed: true }
+  try {
+    const session = await startStageSession(host.orca.document)
+    session.change({ ...session.value, controlsCollapsed: true })
+    await host.flush()
+    assert.deepEqual(JSON.parse(host.text ?? ''), hidden)
+    session.dispose()
+
+    const reopened = await startStageSession(host.orca.document)
+    assert.deepEqual(reopened.value, hidden)
+    reopened.change({ ...reopened.value, controlsCollapsed: false })
+    await host.flush()
+    assert.deepEqual(JSON.parse(host.text ?? ''), expanded)
+    reopened.dispose()
+
+    const restored = await startStageSession(host.orca.document)
+    assert.deepEqual(restored.value, expanded)
+    restored.dispose()
+  } finally {
+    host.dispose()
+  }
+})
+
+test('controls visibility merges local and outside changes and preserves concurrent edits', () => {
+  const hidden = { controlsCollapsed: true }
+  const outside = { scene: 'night', rosterHeight: 180 }
+  const local = { note: 'keep', hudOpacity: 35 }
+  const expanded = { ...DEFAULT_STAGE_DOC, ...outside, ...local }
+  const collapsed = { ...expanded, ...hidden }
+  assert.deepEqual(mergeStageDoc({}, { ...outside, ...hidden }, local), collapsed)
+  assert.deepEqual(mergeStageDoc({}, outside, { ...local, ...hidden }), collapsed)
+  assert.deepEqual(mergeStageDoc(hidden, { ...outside, ...hidden }, { ...local, controlsCollapsed: false }), expanded)
+  assert.deepEqual(mergeStageDoc(hidden, outside, { ...local, ...hidden }), expanded)
+})
+
 test('disposing a session detaches replacements and cancels pending edits', async () => {
   const host = mockEditorHost({ text: '{}' })
   try {

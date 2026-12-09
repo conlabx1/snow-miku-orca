@@ -316,10 +316,13 @@ h1, #stage-title-input {
   background: transparent;
   color: var(--muted);
 }
-.icon-btn:hover { background: var(--wash); }
+.icon-btn:hover:not(:disabled) { background: var(--wash); }
 .icon-btn svg, .note svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-#hud.is-collapsed .icon-btn svg { transform: rotate(180deg); }
-#hud.is-collapsed #hud-body, #hud.is-collapsed .scope { display: none; }
+#hud.is-collapsed #hud-collapse svg { transform: rotate(180deg); }
+#hud.is-collapsed #hud-body, #hud.is-collapsed .scope, #hud.is-collapsed #controls-toggle { display: none; }
+#hud.is-controls-collapsed #controls { display: none; }
+#hud.is-controls-collapsed .note { margin-top: 4px; }
+#controls-toggle[aria-expanded="true"] { color: var(--mint); }
 
 .roster-header { gap: 7px; margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--line); }
 h2 { font-size: 12px; font-weight: 600; }
