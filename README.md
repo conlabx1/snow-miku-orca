@@ -2,6 +2,10 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.4
+
+The agent roster in the sidebar and Main Stage stays at the height you choose when you release the handle, even with only a few rows. Losing pointer capture saves the dragged height. Losing window focus cancels the drag and restores the previous height. The handle is now 12px tall and waits for 3px of movement before starting a drag, so you can double-click to restore automatic sizing even if the pointer shifts slightly. The Night sidebar sky now matches the top of the updated portrait.
+
 ## Changes in v0.4.3
 
 The right sidebar’s Night and Day portraits show 2019 Snow Princess Miku holding her crystal snow-globe scepter in the same pose. In the wide `.snowmiku` Main Stage night scene, a crescent moon and aurora light the sky, leaving the upper left calm behind the HUD. The plugin cover also features the new Snow Princess artwork.

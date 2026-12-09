@@ -70,7 +70,7 @@ html, body {
 }
 
 #stage.scene-night {
-  --zenith: #1c304c;
+  --zenith: #0e1b33;
   --horizon: #507ab0;
   --snowfield: #d2e4f4;
   --foreground-snow: #cadaed;
@@ -438,14 +438,16 @@ html, body {
   scrollbar-width: thin;
 }
 
-#hud.has-custom-height #agent-list { max-height: min(var(--roster-height), 65vh); }
-#hud.is-resizing #agent-list { min-height: min(var(--roster-height), 65vh); }
+#hud.has-custom-height #agent-list {
+  height: min(var(--roster-height), 65vh);
+  max-height: min(var(--roster-height), 65vh);
+}
 body.is-resizing { cursor: ns-resize; user-select: none; }
 
 .roster-resize {
   display: grid;
   place-items: center;
-  height: 8px;
+  height: 12px;
   cursor: ns-resize;
   touch-action: none;
 }

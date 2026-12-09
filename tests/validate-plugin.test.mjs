@@ -167,7 +167,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.3')
+  assert.equal(manifest.version, '0.4.4')
   assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
@@ -488,10 +488,14 @@ test('panel and editor styles bound the roster during and after resizing', () =>
   assert.ok(panelHud.includes('overflow-y:auto'))
 
   for (const [css, ceiling] of [[panel, '65vh'], [editor, '55vh']]) {
-    assert.ok(declarations(css, '.roster-resize').includes('touch-action:none'))
     const limit = `min(var(--roster-height),${ceiling})`
-    assert.ok(declarations(css, '#hud.has-custom-height #agent-list').includes('max-height:' + limit))
-    assert.ok(declarations(css, '#hud.is-resizing #agent-list').includes('min-height:' + limit))
+    const customHeight = declarations(css, '#hud.has-custom-height #agent-list')
+    assert.ok(customHeight.includes('height:' + limit))
+    assert.ok(customHeight.includes('max-height:' + limit))
+    assert.doesNotMatch(css, /#hud\.is-resizing\s+#agent-list\s*[,\{]/)
+    const grip = declarations(css, '.roster-resize')
+    assert.ok(grip.includes('touch-action:none'))
+    assert.ok(grip.includes('height:12px'))
   }
 
   const narrowRules = [...editor.matchAll(/@media\s*\(\s*max-aspect-ratio\s*:\s*11\s*\/\s*10\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)]
@@ -510,6 +514,7 @@ test('sidebar cross-fade reveals the incoming portrait immediately and hides the
 test('sidebar places a self-contained celestial sky beneath the portrait and selects it by scene', () => {
   const html = fs.readFileSync(path.join(ROOT, 'panel/index.html'), 'utf8')
   const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
+  assert.match(css, /#stage\.scene-night\s*\{[^}]*--zenith:\s*#0e1b33;/)
   const stage = html.match(/<main\b[^>]*\bid="stage"[^>]*>([\s\S]*?)<\/main>/)?.[1]
   const sky = stage?.match(/<svg\b[^>]*\bid="celestial-backdrop"[^>]*>[\s\S]*?<\/svg>/)
   assert.ok(sky, 'Expected an inline celestial backdrop inside the stage')
@@ -939,9 +944,10 @@ function assertRosterHeight(frame, height) {
 function assertRosterDragging(frame, active) {
   assert.equal(frame.ids.hud.classList.contains('is-resizing'), active)
   assert.equal(frame.doc.body.classList.contains('is-resizing'), active)
-  for (const type of ['pointermove', 'pointerup', 'pointercancel']) {
+  for (const type of ['pointermove', 'pointerup', 'pointercancel', 'blur']) {
     assert.equal(Boolean(frame.window.listeners[type]), active, type)
   }
+  assert.equal(Boolean(frame.ids['roster-resize'].listeners.lostpointercapture), active, 'lostpointercapture')
 }
 
 test('both frames expose a keyboard-accessible resize separator between the roster and controls', () => {
@@ -1033,20 +1039,117 @@ test('a second pointer cannot move, finish or cancel the active roster drag', as
   panel.close()
 })
 
-test('a click on the roster separator leaves its automatic height and storage untouched', async () => {
+test('a click or double-click with small pointer jitter leaves automatic roster height and storage untouched', async () => {
   const panel = mountFrame()
   panel.storageReads[0].resolve({})
   await flushMicrotasks()
   const handle = panel.ids['roster-resize']
   handle.fire('pointerdown', { button: 2, clientY: 100, pointerId: 2 })
   assertRosterDragging(panel, false)
-  handle.fire('pointerdown', { button: 0, clientY: 100, pointerId: 1 })
-  assertRosterDragging(panel, true)
-  panel.window.fire('pointerup', { clientY: 100, pointerId: 1 })
-  assertRosterDragging(panel, false)
+  for (const clientY of [102, 98]) {
+    handle.fire('pointerdown', { button: 0, clientY: 100, pointerId: 1 })
+    assertRosterDragging(panel, true)
+    panel.window.fire('pointermove', { buttons: 1, clientY, pointerId: 1 })
+    assertRosterHeight(panel, null)
+    panel.window.fire('pointerup', { clientY, pointerId: 1 })
+    assertRosterDragging(panel, false)
+    assertRosterHeight(panel, null)
+  }
+  handle.fire('dblclick')
   assertRosterHeight(panel, null)
   await flushMicrotasks()
   assert.equal(panel.storageWrites.length, 0)
+  panel.close()
+})
+
+test('a move with no primary button ends the roster drag at its last preview', async () => {
+  for (const moved of [false, true]) {
+    const panel = mountFrame()
+    panel.ids['agent-list'].getBoundingClientRect = () => ({ height: 120 })
+    panel.storageReads[0].resolve({})
+    await flushMicrotasks()
+    const handle = panel.ids['roster-resize']
+    handle.fire('pointerdown', { pointerId: 1, clientY: 100 })
+    if (moved) {
+      panel.window.fire('pointermove', { pointerId: 1, buttons: 1, clientY: 103 })
+      assertRosterHeight(panel, 123)
+      panel.window.fire('pointermove', { pointerId: 1, buttons: 1, clientY: 101 })
+      assertRosterHeight(panel, 121)
+    }
+    panel.window.fire('pointermove', { pointerId: 1, buttons: 0, clientY: 200 })
+    assertRosterDragging(panel, false)
+    assert.deepEqual(handle.pointerReleases, [1])
+    assertRosterHeight(panel, moved ? 121 : null)
+    panel.window.fire('pointerup', { pointerId: 1 })
+    await flushMicrotasks()
+    assert.deepEqual(panel.storageWrites.map(write => write.val.rosterHeight), moved ? [121] : [])
+    panel.close()
+  }
+})
+
+test('lost pointer capture commits a roster drag and window blur restores the saved height', async () => {
+  for (const finish of ['lostpointercapture', 'blur']) {
+    const panel = mountFrame()
+    panel.storageReads[0].resolve({ rosterHeight: 184 })
+    await flushMicrotasks()
+    const handle = panel.ids['roster-resize']
+    handle.fire('pointerdown', { pointerId: 7, clientY: 50 })
+    panel.window.fire('pointermove', { pointerId: 7, buttons: 1, clientY: 90 })
+    assertRosterHeight(panel, 224)
+    handle.fire('lostpointercapture', { pointerId: 8 })
+    assertRosterDragging(panel, true)
+    if (finish === 'lostpointercapture') handle.fire(finish, { pointerId: 7 })
+    else panel.window.fire(finish)
+    assertRosterDragging(panel, false)
+    assert.deepEqual(handle.pointerReleases, [7])
+    assertRosterHeight(panel, finish === 'blur' ? 184 : 224)
+    panel.window.fire('pointerup', { pointerId: 7 })
+    await flushMicrotasks()
+    assert.deepEqual(panel.storageWrites.map(write => write.val.rosterHeight), finish === 'blur' ? [] : [224])
+    panel.close()
+  }
+})
+
+test('viewport resize updates roster separator bounds without changing the saved height', async () => {
+  const panel = mountFrame()
+  panel.storageReads[0].resolve({ rosterHeight: 400 })
+  await flushMicrotasks()
+  const handle = panel.ids['roster-resize']
+  assert.ok(panel.window.listeners.resize)
+  for (const [viewport, maximum, current] of [[400, 260, 260], [1000, 600, 400]]) {
+    panel.window.innerHeight = viewport
+    panel.window.fire('resize')
+    assert.equal(handle.getAttribute('aria-valuemax'), String(maximum))
+    assert.equal(handle.getAttribute('aria-valuenow'), String(current))
+    assert.equal(panel.ids.hud.style.vars['--roster-height'], '400px')
+  }
+  assert.equal(panel.storageWrites.length, 0)
+  panel.close()
+  assert.equal(panel.window.listeners.resize, undefined)
+})
+
+test('the roster expands past its rows, shrinks from the chosen height and resets on double-click', async () => {
+  const panel = mountFrame()
+  panel.ids['agent-list'].getBoundingClientRect = () => ({ height: 100 })
+  panel.storageReads[0].resolve({})
+  await flushMicrotasks()
+  const handle = panel.ids['roster-resize']
+  for (const [startY, endY, saved, next] of [[100, 180, null, 180], [180, 146, 180, 146]]) {
+    handle.fire('pointerdown', { pointerId: 1, clientY: startY })
+    assertRosterHeight(panel, saved)
+    panel.window.fire('pointermove', { pointerId: 1, buttons: 1, clientY: endY })
+    assertRosterHeight(panel, next)
+    panel.window.fire('pointerup', { pointerId: 1, clientY: endY })
+    assertRosterDragging(panel, false)
+    assertRosterHeight(panel, next)
+    await flushMicrotasks()
+  }
+  handle.fire('dblclick')
+  await flushMicrotasks()
+  assertRosterHeight(panel, null)
+  assertRosterDragging(panel, false)
+  assert.deepEqual(panel.storageWrites.map(write => write.val.rosterHeight), [180, 146, undefined])
+  assert.ok(!Object.hasOwn(panel.storageWrites.at(-1).val, 'rosterHeight'))
   panel.close()
 })
 
@@ -2856,6 +2959,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.4'))
   assert.ok(readme.includes('## Changes in v0.4.3'))
   assert.ok(readme.includes('## Changes in v0.4.2'))
   assert.ok(readme.includes('## Changes in v0.4.1'))

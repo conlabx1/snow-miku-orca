@@ -298,14 +298,16 @@ h2 { font-size: 12px; font-weight: 600; }
   scrollbar-width: thin;
   list-style: none;
 }
-#hud.has-custom-height #agent-list { max-height: min(var(--roster-height), 55vh); }
-#hud.is-resizing #agent-list { min-height: min(var(--roster-height), 55vh); }
+#hud.has-custom-height #agent-list {
+  height: min(var(--roster-height), 55vh);
+  max-height: min(var(--roster-height), 55vh);
+}
 body.is-resizing { cursor: ns-resize; user-select: none; }
 
 .roster-resize {
   display: grid;
   place-items: center;
-  height: 8px;
+  height: 12px;
   cursor: ns-resize;
   touch-action: none;
 }

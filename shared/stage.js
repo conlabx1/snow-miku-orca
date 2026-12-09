@@ -273,6 +273,8 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       window.removeEventListener?.('pointermove', onMove);
       window.removeEventListener?.('pointerup', onUp);
       window.removeEventListener?.('pointercancel', onCancel);
+      window.removeEventListener?.('blur', onBlur);
+      resizeHandle?.removeEventListener?.('lostpointercapture', onLostCapture);
       if (pointerId !== undefined) {
         try { resizeHandle.releasePointerCapture?.(pointerId); } catch { /* Capture may already be lost. */ }
       }
@@ -289,17 +291,23 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     function onMove(e) {
       if (dragCleanup !== onCancel || !matchesPointer(e)) return;
       if (disposed) return endDrag(false);
+      if (typeof e?.buttons === 'number' && (e.buttons & 1) === 0) return endDrag(true);
       const dy = (finite(e?.clientY) ? e.clientY : startY) - startY;
-      if (Math.abs(dy) >= 1) moved = true;
+      if (!moved && Math.abs(dy) < 3) return;
+      moved = true;
       currentH = Math.max(48, Math.min(maxH, Math.round(startH + dy)));
-      applyRosterHeight(currentH);
+      applyRosterHeight(currentH, maxH);
     }
     function onUp(e) { if (matchesPointer(e)) endDrag(true); }
     function onCancel(e) { if (matchesPointer(e)) endDrag(false); }
+    function onLostCapture(e) { if (matchesPointer(e)) endDrag(true); }
+    function onBlur() { endDrag(false); }
     dragCleanup = onCancel;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onBlur);
+    resizeHandle?.addEventListener?.('lostpointercapture', onLostCapture);
   }
 
   function resizeRosterByKey(event) {
@@ -1136,7 +1144,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   listen(collapseBtn, 'click', function () { setPrefs({ hudCollapsed: !prefs.hudCollapsed }); });
   listen(resizeHandle, 'pointerdown', startRosterResize);
   listen(resizeHandle, 'dblclick', () => {
-    if (!disposed && !isResizeDisabled()) setPrefs({ rosterHeight: null });
+    if (!disposed && !isResizeDisabled() && prefs.rosterHeight != null) setPrefs({ rosterHeight: null });
   });
   listen(resizeHandle, 'keydown', resizeRosterByKey);
   intensityBtns.forEach(function (b) {
@@ -1156,6 +1164,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   subscribe(callback => orca?.settings?.onDidChange?.(callback), readParallaxSetting);
   readParallaxSetting();
   listen(document, 'visibilitychange', syncVisibility);
+  listen(window, 'resize', () => applyRosterHeight(prefs.rosterHeight));
   syncVisibility();
   applyPrefs();
   renderContext();
