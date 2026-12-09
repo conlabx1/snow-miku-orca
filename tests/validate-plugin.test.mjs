@@ -167,7 +167,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.5')
+  assert.equal(manifest.version, '0.4.6')
   assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
@@ -472,16 +472,16 @@ test('sidebar contains the portrait and feathers the exposed edges on each side 
   }
 })
 
+function declarations(css, selector) {
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  const rule = rules.find(([, selectors]) => selectors.trim() === selector)
+  assert.ok(rule, `Missing CSS rule for ${selector}`)
+  return rule[2].split(';').map(declaration => declaration.trim().replace(/\s+/g, ' ').replace(/\s*([:,])\s*/g, '$1'))
+}
+
 test('panel and editor styles bound the roster during and after resizing', () => {
   const panel = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
   const editor = fs.readFileSync(path.join(ROOT, 'editor/editor.css'), 'utf8')
-
-  function declarations(css, selector) {
-    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-    const rule = rules.find(([, selectors]) => selectors.trim() === selector)
-    assert.ok(rule, `Missing CSS rule for ${selector}`)
-    return rule[2].split(';').map(declaration => declaration.trim().replace(/\s+/g, ' ').replace(/\s*([:,])\s*/g, '$1'))
-  }
 
   const panelHud = declarations(panel, '#hud')
   assert.ok(panelHud.includes('max-height:calc(100% - 16px)'))
@@ -770,6 +770,10 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
   for (const match of html.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*?\bid="([^"]+)"[^>]*>/gi)) {
     const el = new MockEl(match[1])
     el.hidden = /\shidden(?:\s|>)/.test(match[0])
+    if (el.tag === 'input') {
+      el.value = match[0].match(/\svalue="([^"]*)"/)?.[1] ?? ''
+      el.disabled = /\sdisabled(?:\s|>)/.test(match[0])
+    }
     ids[match[2]] = el
   }
   const intensityBtns = [...html.matchAll(/data-intensity="([^"]+)"/g)].map((m) => {
@@ -933,6 +937,163 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
 }
 
 const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve))
+
+test('both frames expose a labeled HUD opacity slider and percentage', () => {
+  for (const [frame, initial] of [['panel', 85], ['editor', 90]]) {
+    const html = fs.readFileSync(path.join(ROOT, frame, 'index.html'), 'utf8')
+    const slider = html.match(/<input\b[^>]*\bid="hud-opacity"[^>]*>/)?.[0]
+    assert.ok(slider, frame)
+    const attributes = new Set(slider.match(/[\w-]+="[^"]*"/g))
+    for (const attribute of ['type="range"', 'min="0"', 'max="100"', 'step="5"', 'aria-label="HUD opacity"', `value="${initial}"`]) {
+      assert.ok(attributes.has(attribute), frame + ' needs ' + attribute)
+    }
+    const readout = html.match(/<span\b[^>]*\bid="hud-opacity-value"[^>]*>([^<]+)<\/span>/)
+    assert.equal(readout?.[1], initial + '%', frame)
+    if (frame === 'panel') {
+      const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
+      for (const selector of [':root', 'body.theme-light']) {
+        assert.ok(declarations(css, selector).includes('--hud-alpha:' + initial / 100), selector)
+      }
+    }
+  }
+})
+
+test('both frames style HUD opacity, glass blur and low-opacity day and night contrast', () => {
+  for (const [frame, tint, day, night] of [
+    ['panel', '--hud-rgb', '245 251 255', '10 18 34'],
+    ['editor', '--glass-rgb', '242 250 253', '12 31 49']
+  ]) {
+    const css = fs.readFileSync(path.join(ROOT, frame, frame + '.css'), 'utf8')
+    assert.match(css, /--hud-alpha\s*:/, frame)
+    assert.match(css, /--hud-blur\s*:/, frame)
+    assert.match(css, /backdrop-filter:\s*blur\(var\(--hud-blur\)\)/, frame)
+    for (const [scene, rgb] of [['day', day], ['night', night]]) {
+      const rule = declarations(css, `#stage.scene-${scene} #hud.is-hud-clear`)
+      assert.ok(rule.includes(tint + ':' + rgb), frame + ' ' + scene)
+      assert.ok(rule.some(property => property.startsWith('text-shadow:')), frame + ' ' + scene)
+    }
+    const transparent = css.match(/#hud\.is-hud-transparent\s*\{([^}]*)\}/)?.[1]
+    assert.ok(transparent, frame)
+    assert.match(transparent, /border-color:\s*transparent/, frame)
+    assert.match(transparent, /box-shadow:\s*none/, frame)
+    assert.match(transparent, /(?:^|;)\s*backdrop-filter:\s*none/, frame)
+  }
+})
+
+function assertHudOpacity(frame, percent, alpha, blur) {
+  const { hud } = frame.ids
+  assert.equal(hud.style.vars['--hud-alpha'], alpha)
+  assert.equal(hud.style.vars['--hud-blur'], blur)
+  assert.equal(hud.classList.contains('has-custom-opacity'), alpha !== undefined)
+  assert.equal(hud.classList.contains('is-hud-clear'), percent < 45)
+  assert.equal(hud.classList.contains('is-hud-transparent'), percent === 0)
+  assert.equal(frame.ids['hud-opacity'].getAttribute('aria-valuetext'), percent + '%')
+  assert.equal(frame.ids['hud-opacity-value'].textContent, percent + '%')
+}
+
+test('panel HUD opacity previews live, commits once and resets to the theme', async () => {
+  const panel = mountFrame()
+  const otherPrefs = {
+    backdropMode: 'day', snowEnabled: false, snowIntensity: 'light', rosterScope: 'here',
+    rosterHeight: 192, hudCollapsed: false, extension: { version: 2 }
+  }
+  panel.storageReads[0].resolve({ ...otherPrefs, hudOpacity: 75 })
+  await flushMicrotasks()
+  const slider = panel.ids['hud-opacity']
+  assert.equal(slider.value, '75')
+  assertHudOpacity(panel, 75, '0.75', '14px')
+  for (const [value, alpha, blur] of [[100, '1', '14px'], [45, '0.45', '11px'], [40, '0.4', '9px'], [0, '0', '0px']]) {
+    slider.value = String(value)
+    slider.fire('input')
+    assertHudOpacity(panel, value, alpha, blur)
+  }
+  assert.deepEqual(panel.storageWrites, [])
+  slider.fire('change')
+  slider.fire('change')
+  await flushMicrotasks()
+  const key = 'snow-miku-stage-prefs'
+  assert.deepEqual(panel.storageWrites, [{ key, val: { ...otherPrefs, hudOpacity: 0 } }])
+  panel.ids['hud-opacity-value'].fire('dblclick')
+  slider.fire('dblclick')
+  await flushMicrotasks()
+  assertHudOpacity(panel, 85, undefined, undefined)
+  assert.deepEqual(panel.storageWrites.map(write => write.val), [{ ...otherPrefs, hudOpacity: 0 }, otherPrefs])
+  assert.equal(panel.storageWrites[1].key, key)
+  panel.close()
+})
+
+test('panel HUD opacity keyboard resets restore the default and clear the saved override', async () => {
+  for (const key of ['Backspace', 'Delete']) {
+    const panel = mountFrame()
+    panel.storageReads[0].resolve({ hudOpacity: 20 })
+    await flushMicrotasks()
+    const slider = panel.ids['hud-opacity']
+    assert.equal(slider.value, '20')
+    assert.ok(!slider.fire('keydown', { key: 'ArrowRight' }).defaultPrevented)
+    assert.equal(panel.storageWrites.length, 0)
+    assert.ok(slider.fire('keydown', { key }).defaultPrevented, key)
+    await flushMicrotasks()
+    assert.equal(slider.value, '85')
+    assertHudOpacity(panel, 85, undefined, undefined)
+    assert.equal(panel.storageWrites.length, 1)
+    assert.ok(!Object.hasOwn(panel.storageWrites[0].val, 'hudOpacity'))
+    panel.close()
+  }
+})
+
+test('editor HUD opacity previews, commits and resets per document and respects read-only mode', async () => {
+  const edits = []
+  let metadata
+  let replace
+  const base = { ...DEFAULT_STAGE_DOC, title: 'Polar night', extra: 'keep' }
+  const session = {
+    value: base, readOnly: false,
+    change(next) { this.value = next; edits.push(next) },
+    onReplace(fn) { replace = fn }, async flush() {}, dispose() {}
+  }
+  const frame = mountFrame({ frame: 'editor', documentApi: {
+    async session() { return session },
+    onDidChange(fn) { metadata = fn }
+  } })
+  const slider = frame.ids['hud-opacity']
+  assert.equal(slider.disabled, true)
+  await frame.ready
+  assert.equal(slider.disabled, false)
+  assertHudOpacity(frame, 90, undefined, undefined)
+  slider.value = '30'
+  slider.fire('input')
+  assertHudOpacity(frame, 30, '0.3', '8px')
+  assert.deepEqual(edits, [])
+  slider.fire('change')
+  slider.fire('change')
+  assert.ok(slider.fire('keydown', { key: 'Delete' }).defaultPrevented)
+  assert.deepEqual(edits, [{ ...base, hudOpacity: 30 }, base])
+  assertHudOpacity(frame, 90, undefined, undefined)
+
+  session.value = { ...base, hudOpacity: 70 }
+  replace(session.value)
+  assert.equal(slider.value, '70')
+  assertHudOpacity(frame, 70, '0.7', '16px')
+  slider.value = '15'
+  slider.fire('input')
+  assertHudOpacity(frame, 15, '0.15', '4px')
+  session.readOnly = true
+  metadata({ readOnly: true })
+  assert.equal(slider.disabled, true)
+  assert.equal(slider.value, '70')
+  assertHudOpacity(frame, 70, '0.7', '16px')
+  for (const key of ['Backspace', 'Delete']) {
+    assert.ok(!slider.fire('keydown', { key }).defaultPrevented)
+    assert.equal(slider.value, '70')
+  }
+  slider.value = '0'
+  for (const event of ['input', 'change', 'dblclick']) slider.fire(event)
+  frame.ids['hud-opacity-value'].fire('dblclick')
+  assertHudOpacity(frame, 70, '0.7', '16px')
+  assert.equal(edits.length, 2)
+  assert.equal(frame.storageWrites.length, 0)
+  frame.close()
+})
 
 function assertRosterHeight(frame, height) {
   const hud = frame.ids.hud
@@ -1825,7 +1986,9 @@ for (const frame of ['panel', 'editor']) {
     assert.deepEqual(stage.listeners, {})
     assert.deepEqual(p.reducedMedia.listeners, {})
     for (const events of [p.pluginEvents, p.settingsEvents, p.storageEvents, p.events]) assert.deepEqual(events, {})
-    for (const el of [...p.intensityBtns, ...p.scopeBtns, ...p.backdropBtns, p.ids['snow-toggle']]) assert.deepEqual(el.listeners, {})
+    for (const el of [...p.intensityBtns, ...p.scopeBtns, ...p.backdropBtns, p.ids['snow-toggle'], p.ids['hud-opacity'], p.ids['hud-opacity-value']]) {
+      assert.deepEqual(el.listeners, {})
+    }
     if (frame === 'editor') {
       for (const id of ['stage-title', 'stage-title-input', 'stage-note']) assert.deepEqual(p.ids[id].listeners, {})
     }
@@ -1852,6 +2015,13 @@ test('older stage hosts without optional DOM, settings and scheduling methods ca
     handle.fire('dblclick')
     assert.equal(p.ids.hud.style.vars['--roster-height'], '')
     assert.ok(!p.ids.hud.classList.contains('has-custom-height'))
+    const slider = p.ids['hud-opacity']
+    slider.value = '0'
+    slider.fire('change')
+    slider.fire('dblclick')
+    assert.equal(p.ids.hud.style.vars['--hud-alpha'], '')
+    assert.equal(p.ids.hud.style.vars['--hud-blur'], '')
+    assert.ok(!p.ids.hud.classList.contains('has-custom-opacity'))
     p.ids.stage.fire('pointermove', { clientX: 65, clientY: 65 })
     assert.ok(!p.ids.stage.classList.contains('has-parallax'))
     p.ids.stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 })
@@ -2959,6 +3129,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.6'))
   assert.ok(readme.includes('## Changes in v0.4.5'))
   assert.ok(readme.includes('## Changes in v0.4.4'))
   assert.ok(readme.includes('## Changes in v0.4.3'))

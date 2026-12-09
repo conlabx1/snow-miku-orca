@@ -1,7 +1,12 @@
 :root {
-  color-scheme: dark;
   font-family: var(--orca-font-sans, "Inter", system-ui, sans-serif);
-  --glass: rgb(12 31 49 / 90%);
+  --glass-rgb: 12 31 49;
+  --hud-alpha: 0.9;
+  --hud-blur: 16px;
+}
+
+:root, #stage.scene-night #hud.is-hud-clear {
+  color-scheme: dark;
   --ink: #effaff;
   --muted: #b4cddd;
   --mint: #87f1df;
@@ -23,8 +28,12 @@
 }
 
 body.theme-light {
+  --glass-rgb: 242 250 253;
+  --hud-alpha: 0.92;
+}
+
+body.theme-light, #stage.scene-day #hud.is-hud-clear {
   color-scheme: light;
-  --glass: rgb(242 250 253 / 92%);
   --ink: #142d42;
   --muted: #3e596c;
   --mint: #17665f;
@@ -168,6 +177,8 @@ button:focus-visible, input:focus-visible {
   to { transform: translate3d(var(--drift, 0px), 112vh, 0) rotate(var(--spin, 0deg)); }
 }
 
+:root, #hud { --glass: rgb(var(--glass-rgb) / var(--hud-alpha)); }
+
 #hud {
   --inset-gap: clamp(10px, 1.8vmin, 26px);
   position: absolute;
@@ -184,16 +195,40 @@ button:focus-visible, input:focus-visible {
   border-radius: 15px;
   background: linear-gradient(125deg, var(--wash), transparent 55%), var(--glass);
   color: var(--ink);
-  -webkit-backdrop-filter: blur(16px) saturate(135%);
-  backdrop-filter: blur(16px) saturate(135%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 8px 26px rgb(2 15 31 / 22%);
+  -webkit-backdrop-filter: blur(var(--hud-blur)) saturate(135%);
+  backdrop-filter: blur(var(--hud-blur)) saturate(135%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / calc(0.12 * var(--hud-alpha))), 0 8px 26px rgb(2 15 31 / calc(0.22 * var(--hud-alpha)));
 }
 
-#stage.mood-waiting #hud {
-  border-color: var(--write-edge);
-  box-shadow: 0 0 12px rgb(242 180 90 / 22%), 0 8px 26px rgb(2 15 31 / 22%);
+#hud.has-custom-opacity { background: var(--glass); }
+#stage.scene-day #hud.is-hud-clear {
+  --glass-rgb: 242 250 253;
+  --inset: rgb(255 255 255 / 45%);
+  --line: rgb(16 44 70 / 28%);
+  text-shadow: 0 1px 6px rgb(240 249 255 / 90%);
 }
-#stage.mood-waiting #hud::before {
+#stage.scene-night #hud.is-hud-clear {
+  --glass-rgb: 12 31 49;
+  --inset: rgb(8 18 34 / 48%);
+  --line: rgb(143 211 244 / 34%);
+  text-shadow: 0 1px 6px rgb(6 14 28 / 90%);
+}
+:where(#hud.is-hud-clear) :where(.pill, #mood-badge, #roster-count) {
+  background-color: var(--inset);
+}
+#hud.is-hud-transparent {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+#stage.mood-waiting #hud:not(.is-hud-transparent) {
+  border-color: var(--write-edge);
+  box-shadow: 0 0 12px rgb(242 180 90 / calc(0.22 * var(--hud-alpha))), 0 8px 26px rgb(2 15 31 / calc(0.22 * var(--hud-alpha)));
+}
+#stage.mood-waiting #hud:not(.is-hud-transparent)::before {
   content: "";
   position: absolute;
   inset: 1px;
@@ -402,6 +437,32 @@ body.is-resizing { cursor: ns-resize; user-select: none; }
   padding-top: 10px;
 }
 .control-label, #snow-toggle { font-size: 12px; }
+.opacity-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--inset);
+}
+#hud-opacity {
+  flex: 1;
+  min-width: 0;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--mint);
+}
+#hud-opacity:enabled { cursor: pointer; }
+.opacity-value {
+  flex: none;
+  min-width: 4ch;
+  text-align: right;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 #snow-toggle {
   display: inline-flex;
   align-items: center;

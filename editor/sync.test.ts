@@ -131,6 +131,49 @@ test('roster height merges local and outside additions, edits and resets', () =>
   assert.deepEqual(mergeStageDoc(local, reset, { ...local, ...note }), { ...DEFAULT_STAGE_DOC, ...note })
 })
 
+test('HUD opacity clamps finite numbers and omits invalid values', () => {
+  for (const [value, expected] of [[-10, 0], [0, 0], [42.6, 43], [120, 100]]) {
+    assert.equal(normalizeStageDoc({ hudOpacity: value }).hudOpacity, expected)
+  }
+  for (const hudOpacity of [undefined, null, '43', false, [], {}, NaN, Infinity, -Infinity]) {
+    assert.equal(Object.hasOwn(normalizeStageDoc({ hudOpacity }), 'hudOpacity'), false)
+  }
+})
+
+test('HUD opacity survives a save and reload and reset removes the saved field', async () => {
+  const host = mockEditorHost({ text: '{"note":"keep"}' })
+  try {
+    const session = await startStageSession(host.orca.document)
+    session.change({ ...session.value, hudOpacity: -1 })
+    await host.flush()
+    const expected = { ...DEFAULT_STAGE_DOC, note: 'keep' }
+    assert.deepEqual(JSON.parse(host.text ?? ''), { ...expected, hudOpacity: 0 })
+    session.dispose()
+
+    const reopened = await startStageSession(host.orca.document)
+    assert.deepEqual(reopened.value, { ...expected, hudOpacity: 0 })
+    reopened.change({ ...reopened.value, hudOpacity: null })
+    await host.flush()
+    assert.deepEqual(JSON.parse(host.text ?? ''), expected)
+    reopened.dispose()
+  } finally {
+    host.dispose()
+  }
+})
+
+test('HUD opacity merges concurrent additions, changes and resets', () => {
+  const base = { hudOpacity: 80 }
+  const outside = { hudOpacity: 30, scene: 'night' }
+  const local = { hudOpacity: 0, note: 'keep' }
+  const expected = { ...DEFAULT_STAGE_DOC, scene: 'night', note: 'keep' }
+  assert.deepEqual(mergeStageDoc({}, outside, { note: 'keep' }), { ...expected, hudOpacity: 30 })
+  assert.deepEqual(mergeStageDoc({}, { scene: 'night' }, local), { ...expected, hudOpacity: 0 })
+  assert.deepEqual(mergeStageDoc(base, outside, local), { ...expected, hudOpacity: 0 })
+  assert.deepEqual(mergeStageDoc(base, outside, { ...base, note: 'keep' }), { ...expected, hudOpacity: 30 })
+  assert.deepEqual(mergeStageDoc(base, outside, { ...local, hudOpacity: null }), expected)
+  assert.deepEqual(mergeStageDoc(base, { scene: 'night' }, { ...base, note: 'keep' }), expected)
+})
+
 test('disposing a session detaches replacements and cancels pending edits', async () => {
   const host = mockEditorHost({ text: '{}' })
   try {

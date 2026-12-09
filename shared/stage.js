@@ -1,6 +1,9 @@
-import { normalizeRosterHeight } from '../editor/sync.js';
+import { normalizeHudOpacity, normalizeRosterHeight } from '../editor/sync.js';
 
-export function mountStage(window, document, { initial, nightIds, dayId, setPrefs, deferAnimation = false, maxRosterRatio = 0.65 }) {
+export function mountStage(window, document, {
+  initial, nightIds, dayId, setPrefs, deferAnimation = false, maxRosterRatio = 0.65,
+  defaultHudOpacity = 85, maxHudBlur = 14
+}) {
   var INTENSITY = { light: [14, 4], normal: [28, 8], heavy: [46, 14] };
   var MOOD_LABEL = { working: 'Working', waiting: 'Waiting', done: 'Done', idle: 'Idle' };
   var STATUS_SET = ['working', 'waiting', 'blocked', 'done'];
@@ -47,6 +50,8 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
   var $ = function (id) { return document.getElementById(id); };
   var stage = $('stage');
   var hud = $('hud');
+  const opacityInput = $('hud-opacity');
+  const opacityValue = $('hud-opacity-value');
   const nightImages = nightIds.map($);
   const dayImage = $(dayId);
   var snowLayer = $('snow-layer');
@@ -203,6 +208,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
     collapseBtn.setAttribute('aria-expanded', String(!prefs.hudCollapsed));
     collapseBtn.setAttribute('aria-label', prefs.hudCollapsed ? 'Expand agents and controls' : 'Collapse agents and controls');
     applyRosterHeight(prefs.rosterHeight);
+    applyHudOpacity(prefs.hudOpacity);
     applyScene();
     buildSnow();
     renderAgents();
@@ -218,6 +224,36 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
 
   function clampRosterHeight(value) {
     return normalizeRosterHeight(value) ?? null;
+  }
+
+  function clampHudOpacity(value) {
+    return normalizeHudOpacity(value) ?? null;
+  }
+
+  function applyHudOpacity(value) {
+    const custom = clampHudOpacity(value);
+    const effective = custom ?? defaultHudOpacity;
+    if (custom !== null) {
+      hud.style.setProperty('--hud-alpha', String(Number((custom / 100).toFixed(2))));
+      hud.style.setProperty('--hud-blur', Math.round(maxHudBlur * Math.min(1, custom / 60)) + 'px');
+      hud.classList.add('has-custom-opacity');
+    } else {
+      if (typeof hud.style.removeProperty === 'function') {
+        hud.style.removeProperty('--hud-alpha');
+        hud.style.removeProperty('--hud-blur');
+      } else {
+        hud.style.setProperty('--hud-alpha', '');
+        hud.style.setProperty('--hud-blur', '');
+      }
+      hud.classList.remove('has-custom-opacity');
+    }
+    hud.classList.toggle('is-hud-clear', effective < 45);
+    hud.classList.toggle('is-hud-transparent', effective === 0);
+    if (opacityInput) {
+      opacityInput.value = String(effective);
+      opacityInput.setAttribute?.('aria-valuetext', effective + '%');
+    }
+    if (opacityValue) opacityValue.textContent = effective + '%';
   }
 
   function maxRosterHeight() {
@@ -1142,6 +1178,27 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
 
   listen(snowBtn, 'click', function () { setPrefs({ snowEnabled: !prefs.snowEnabled }); });
   listen(collapseBtn, 'click', function () { setPrefs({ hudCollapsed: !prefs.hudCollapsed }); });
+  listen(opacityInput, 'input', () => {
+    if (opacityInput.disabled) return;
+    const next = clampHudOpacity(Number(opacityInput.value));
+    if (next !== null) applyHudOpacity(next);
+  });
+  listen(opacityInput, 'change', () => {
+    if (opacityInput.disabled) return;
+    const next = clampHudOpacity(Number(opacityInput.value));
+    if (next !== null && next !== clampHudOpacity(prefs.hudOpacity)) setPrefs({ hudOpacity: next });
+  });
+  function resetHudOpacity() {
+    if (!disposed && !opacityInput?.disabled && prefs.hudOpacity != null) setPrefs({ hudOpacity: null });
+  }
+  listen(opacityInput, 'dblclick', resetHudOpacity);
+  listen(opacityInput, 'keydown', event => {
+    if ((event.key === 'Backspace' || event.key === 'Delete') && !opacityInput.disabled) {
+      event.preventDefault?.();
+      resetHudOpacity();
+    }
+  });
+  listen(opacityValue, 'dblclick', resetHudOpacity);
   listen(resizeHandle, 'pointerdown', startRosterResize);
   listen(resizeHandle, 'dblclick', () => {
     if (!disposed && !isResizeDisabled() && prefs.rosterHeight != null) setPrefs({ rosterHeight: null });
@@ -1184,7 +1241,7 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       const changedScope = prefs.rosterScope !== next.rosterScope;
       const changedVisuals = prefs.scene !== next.scene || prefs.hudCollapsed !== next.hudCollapsed ||
         prefs.snowEnabled !== next.snowEnabled || prefs.snowIntensity !== next.snowIntensity ||
-        prefs.rosterHeight !== next.rosterHeight;
+        prefs.rosterHeight !== next.rosterHeight || prefs.hudOpacity !== next.hudOpacity;
       prefs = next;
       if (changedVisuals || changedScope) applyPrefs();
     },
@@ -1206,6 +1263,9 @@ export function mountStage(window, document, { initial, nightIds, dayId, setPref
       workerItems.clear();
     },
     enableAnimation,
-    cancelRosterResize() { dragCleanup?.(); }
+    cancelControlPreviews() {
+      dragCleanup?.();
+      applyHudOpacity(prefs.hudOpacity);
+    }
   };
 }

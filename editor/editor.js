@@ -11,6 +11,7 @@ export async function mountEditor(window, document) {
   const feedback = document.getElementById('stage-feedback')
   const controls = [
     note, titleInput, document.getElementById('snow-toggle'), document.getElementById('hud-collapse'),
+    document.getElementById('hud-opacity'),
     ...document.querySelectorAll('[data-intensity]'), ...document.querySelectorAll('[data-backdrop]'),
     ...document.querySelectorAll('[data-scope]')
   ]
@@ -29,6 +30,8 @@ export async function mountEditor(window, document) {
     nightIds: ['backdrop-night-wide', 'backdrop-night-portrait'],
     dayId: 'backdrop-day-portrait',
     maxRosterRatio: 0.55,
+    defaultHudOpacity: 90,
+    maxHudBlur: 16,
     setPrefs: change
   })
 
@@ -40,12 +43,14 @@ export async function mountEditor(window, document) {
 
   function setReadOnly(readOnly) {
     isReadOnly = readOnly
-    if (isReadOnly && editingTitle) finishTitle(false)
+    if (isReadOnly) {
+      if (editingTitle) finishTitle(false)
+      stage.cancelControlPreviews()
+    }
     for (const control of controls) control.disabled = isReadOnly
     if (resizeHandle) {
       resizeHandle.classList.toggle('is-disabled', isReadOnly)
       if (isReadOnly) {
-        stage.cancelRosterResize()
         resizeHandle.setAttribute('aria-disabled', 'true')
         resizeHandle.tabIndex = -1
         resizeHandle.removeAttribute?.('tabindex')

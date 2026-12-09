@@ -21,6 +21,11 @@ export function normalizeRosterHeight(value) {
   return Math.max(48, Math.min(600, Math.round(value)))
 }
 
+export function normalizeHudOpacity(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  return Math.max(0, Math.min(100, Math.round(value)))
+}
+
 export function normalizeStageDoc(doc) {
   const source = doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : {}
   const defaults = DEFAULT_STAGE_DOC
@@ -40,6 +45,9 @@ export function normalizeStageDoc(doc) {
   const height = normalizeRosterHeight(source.rosterHeight)
   if (height === undefined) delete normalized.rosterHeight
   else normalized.rosterHeight = height
+  const opacity = normalizeHudOpacity(source.hudOpacity)
+  if (opacity === undefined) delete normalized.hudOpacity
+  else normalized.hudOpacity = opacity
   return normalized
 }
 

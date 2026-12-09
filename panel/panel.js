@@ -3,14 +3,19 @@ import { connectStoredPrefs } from '../shared/storage.js'
 import { normalizeStageDoc } from '../editor/sync.js'
 
 function decodePrefs(stored) {
-  const { scene, snowEnabled, snowIntensity, rosterScope, hudCollapsed, rosterHeight } =
-    normalizeStageDoc({ ...stored, scene: stored?.backdropMode })
-  return { scene, snowEnabled, snowIntensity, rosterScope, hudCollapsed, rosterHeight: rosterHeight ?? null }
+  const source = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+  const { scene, snowEnabled, snowIntensity, rosterScope, hudCollapsed, rosterHeight, hudOpacity } =
+    normalizeStageDoc({ ...source, scene: source.backdropMode })
+  return {
+    ...source, scene, snowEnabled, snowIntensity, rosterScope, hudCollapsed,
+    rosterHeight: rosterHeight ?? null, hudOpacity: hudOpacity ?? null
+  }
 }
 
-function encodePrefs({ scene, rosterHeight, ...rest }) {
+function encodePrefs({ scene, rosterHeight, hudOpacity, ...rest }) {
   const stored = { ...rest, backdropMode: scene }
   if (typeof rosterHeight === 'number') stored.rosterHeight = rosterHeight
+  if (typeof hudOpacity === 'number') stored.hudOpacity = hudOpacity
   return stored
 }
 
@@ -19,6 +24,8 @@ export function mountPanel(window, document) {
     initial: decodePrefs(null),
     nightIds: ['backdrop-night'],
     dayId: 'backdrop-day',
+    defaultHudOpacity: 85,
+    maxHudBlur: 14,
     deferAnimation: Boolean(window.orca?.storage?.get),
     setPrefs: patch => {
       stage.enableAnimation()

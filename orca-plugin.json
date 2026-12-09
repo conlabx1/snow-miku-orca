@@ -4,7 +4,7 @@
   "main": "worker/index.ts",
   "id": "snow-miku",
   "name": "Snow Miku",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "Snow Miku glacier and aurora themes, terminal palettes, frosted icons, a live sidebar roster and an illustrated workspace stage for .snowmiku files.",
   "license": "MIT",
   "author": {

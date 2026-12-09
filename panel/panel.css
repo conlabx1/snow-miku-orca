@@ -3,7 +3,9 @@
   --violet: #7a6fd0;
   --ice: #8fd3f4;
   --amber: #f2b45a;
-  --hud-bg: rgba(10, 18, 34, 0.84);
+  --hud-rgb: 10 18 34;
+  --hud-alpha: 0.85;
+  --hud-blur: 14px;
   --hud-fg: #eef6fb;
   --hud-muted: #d2e3ee;
   --hud-border: var(--orca-border, rgba(143, 211, 244, 0.28));
@@ -25,7 +27,8 @@
 }
 
 body.theme-light {
-  --hud-bg: rgba(250, 253, 255, 0.88);
+  --hud-rgb: 250 253 255;
+  --hud-alpha: 0.85;
   --hud-fg: #10243a;
   --hud-muted: #2d495d;
   --hud-border: var(--orca-border, rgba(16, 36, 58, 0.16));
@@ -301,6 +304,8 @@ html, body {
   to { transform: translate3d(var(--drift, 0px), 112vh, 0) rotate(var(--spin, 0deg)); }
 }
 
+:root, #hud { --hud-bg: rgb(var(--hud-rgb) / var(--hud-alpha)); }
+
 #hud {
   position: absolute;
   top: 8px;
@@ -315,16 +320,57 @@ html, body {
   border-radius: var(--orca-radius, 10px);
   background: var(--hud-bg);
   color: var(--hud-fg);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
-  backdrop-filter: blur(14px) saturate(140%);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  -webkit-backdrop-filter: blur(var(--hud-blur)) saturate(140%);
+  backdrop-filter: blur(var(--hud-blur)) saturate(140%);
+  box-shadow: 0 6px 18px rgb(0 0 0 / calc(0.22 * var(--hud-alpha)));
 }
 
-#stage.mood-waiting #hud {
-  border-color: var(--write-edge);
-  box-shadow: 0 0 12px rgb(242 180 90 / 22%), 0 6px 18px rgb(0 0 0 / 22%);
+#stage.scene-day #hud.is-hud-clear {
+  color-scheme: light;
+  --hud-rgb: 245 251 255;
+  --hud-fg: #0b2036;
+  --hud-muted: #24445c;
+  --hud-border: rgba(16, 44, 70, 0.28);
+  --pill-bg: rgba(255, 255, 255, 0.48);
+  --delegated-ink: #16445e;
+  --delegated-edge: #357690;
+  --write-ink: #643512;
+  --write-edge: #9b632d;
+  --read-ink: #144963;
+  --read-edge: #3e7592;
+  --seg-on-bg: #127c75;
+  --seg-on-fg: #ffffff;
+  text-shadow: 0 1px 6px rgba(240, 249, 255, 0.9);
 }
-#stage.mood-waiting #hud::before {
+#stage.scene-night #hud.is-hud-clear {
+  color-scheme: dark;
+  --hud-rgb: 10 18 34;
+  --hud-fg: #eef6fb;
+  --hud-muted: #cfe2ef;
+  --hud-border: rgba(143, 211, 244, 0.34);
+  --pill-bg: rgba(8, 18, 34, 0.38);
+  --delegated-ink: #ceeaff;
+  --delegated-edge: #78c7dd;
+  --write-ink: #ffdfa8;
+  --write-edge: #cb995f;
+  --read-ink: #c7edff;
+  --read-edge: #69adcd;
+  --seg-on-bg: #39c5bb;
+  --seg-on-fg: #062421;
+  text-shadow: 0 1px 6px rgba(6, 14, 28, 0.9);
+}
+#hud.is-hud-transparent {
+  border-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+#stage.mood-waiting #hud:not(.is-hud-transparent) {
+  border-color: var(--write-edge);
+  box-shadow: 0 0 12px rgb(242 180 90 / calc(0.22 * var(--hud-alpha))), 0 6px 18px rgb(0 0 0 / calc(0.22 * var(--hud-alpha)));
+}
+#stage.mood-waiting #hud:not(.is-hud-transparent)::before {
   content: "";
   position: absolute;
   inset: 1px;
@@ -541,6 +587,12 @@ body.is-resizing { cursor: ns-resize; user-select: none; }
   border-color: rgba(90, 78, 190, 0.55);
 }
 
+:where(#hud.is-hud-clear) .agent-row .pill-worker {
+  color: var(--delegated-ink);
+  background: var(--pill-bg);
+  border-color: var(--delegated-edge);
+}
+
 .pill-workers, .agent-row .pill-delegated {
   color: var(--delegated-ink);
   background: linear-gradient(110deg, rgb(86 202 220 / 22%), rgb(157 142 216 / 18%));
@@ -619,6 +671,38 @@ body.theme-light .agent-row .pill-ws { border-color: rgba(16, 36, 58, 0.35); }
   background: var(--pill-bg);
   border: 1px solid var(--hud-border);
   cursor: pointer;
+}
+
+.opacity-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 105px;
+  max-width: 170px;
+  min-width: 96px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--hud-border);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+.opacity-label { color: var(--hud-muted); flex: none; }
+#hud-opacity {
+  flex: 1 1 auto;
+  min-width: 48px;
+  width: 100%;
+  height: 12px;
+  margin: 0;
+  accent-color: var(--seg-on-bg);
+  cursor: pointer;
+}
+.opacity-value {
+  flex: none;
+  min-width: 28px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-muted);
 }
 
 .chip { border-radius: 999px; }
