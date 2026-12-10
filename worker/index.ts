@@ -1,6 +1,6 @@
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import type { HostCallOptions, HostParams, HostResult, JsonValue } from 'orca/host'
-import { formatElapsed, scanLocalDelegatedWorkers, type DelegatedScanner, type DelegatedWorker } from './delegated.ts'
+import { formatElapsed, sanitizeModel, scanLocalDelegatedWorkers, type DelegatedScanner, type DelegatedWorker } from './delegated.ts'
 
 const MAX_WORKSPACES = 16
 const CONCURRENCY = 4
@@ -21,12 +21,16 @@ type Workspace = Partial<WorkspaceList['workspaces'][number]> & {
 }
 type Target = Workspace & { isCurrentWorkspace: boolean }
 type RawAgent = HostResult<'agents.list'>['agents'][number] & {
+  model?: string | null
+  modelId?: string | null
+  modelName?: string | null
   isWorker?: boolean
   dispatched?: boolean
   parentSessionId?: string
 }
 type State = keyof typeof statePriority
 type Item = NonNullable<ReturnType<typeof normalizeAgent>> & {
+  model?: string | null
   isDelegated?: boolean
   workerMode?: DelegatedWorker['mode']
   pid?: number
@@ -79,6 +83,10 @@ function effectiveIdlePollMs(): number {
 
 function trimmed(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+function normalizeModel(raw: unknown): string | null {
+  return typeof raw === 'string' ? sanitizeModel(raw) : null
 }
 
 function compareText(a: string, b: string): number {
@@ -206,6 +214,7 @@ function normalizeAgent(raw: RawAgent, index: number, ws: Target) {
   const agent = trimmed(raw.agent)
   const title = trimmed(raw.title)
   const taskTitle = trimmed(raw.task?.title)
+  const model = normalizeModel(raw.model) ?? normalizeModel(raw.modelId) ?? normalizeModel(raw.modelName)
   const workspaceId = trimmed(ws.id)
   const rowId = terminalId ?? sessionId ?? `row:${index}:${agent ?? title ?? 'agent'}`
   const isWorker = Boolean(taskTitle || raw.isWorker || raw.dispatched || raw.parentSessionId ||
@@ -215,6 +224,7 @@ function normalizeAgent(raw: RawAgent, index: number, ws: Target) {
     id: `${workspaceId ?? 'current'}:${rowId}`, agent, title, state,
     stateStartedAt: Number.isFinite(raw.stateStartedAt) ? raw.stateStartedAt : 0,
     terminalId, sessionId, taskTitle, isWorker, workspaceId,
+    ...(model ? { model } : {}),
     workspaceName: trimmed(ws.displayName) ?? trimmed(ws.name),
     project: trimmed(ws.project), branch: trimmed(ws.branch), isCurrentWorkspace: ws.isCurrentWorkspace
   }

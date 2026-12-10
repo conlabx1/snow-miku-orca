@@ -1,5 +1,8 @@
 import { execFile } from 'node:child_process'
-import { basename } from 'node:path'
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, join } from 'node:path'
 
 export type DelegatedWorker = {
   id: string
@@ -18,9 +21,11 @@ export type DelegatedWorker = {
 export type DelegatedScanner = (knownWorkspacePaths: string[], signal?: AbortSignal) =>
   Promise<DelegatedWorker[]> | DelegatedWorker[]
 
-type Job = Pick<DelegatedWorker, 'engine' | 'mode' | 'workdir' | 'source' | 'model'>
+type WorkerHints = { profile: string | null; ignoreUserConfig: boolean; hasExplicitModel: boolean }
+type Job = Pick<DelegatedWorker, 'engine' | 'mode' | 'workdir' | 'source' | 'model'> & WorkerHints
 type PsRow = { pid: number; ppid: number; etime: string; command: string }
 
+const MAX_CONFIG_BYTES = 256 * 1024
 const psDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 function decodeMixedRun(bytes: Uint8Array, tokens: string[]): string {
@@ -124,7 +129,8 @@ function wrapperDirectory(tail: string, paths: string[]): string | null {
   return prompt ? tail.slice(0, prompt.index) : tail
 }
 
-const wrapperArgs = /^(codex|claude|mythos|carbon|gemini|opencode|aider|amp)\s+(write|readonly)(?:\s+(.*))?$/
+const wrapperArgs = /^(codex|claude|mythos|carbon|agy-opus|agy-sonnet|gemini|opencode|aider|amp)\s+(write|readonly)(?:\s+(.*))?$/
+const profileName = /^[A-Za-z0-9._-]+$/
 const optionValues = new Set([
   '-C', '--cd', '-s', '--sandbox', '-m', '--model', '--permission-mode', '--mode',
   '-c', '--config', '--output-format', '--input-format', '--session-id', '--plugins',
@@ -132,8 +138,14 @@ const optionValues = new Set([
   '--output-last-message', '-o', '--profile', '--add-dir', '--effort', '--max-turns'
 ])
 
-function sanitizeModel(raw: string): string | null {
-  return raw.trim().replace(/\s+/g, ' ').slice(0, 64) || null
+function isSafeModelName(model: string): boolean {
+  return !model.includes('\\') && (!model.includes('/') || /^[\w-][\w.-]*\/[\w-][\w.:[\]-]*$/.test(model))
+}
+
+export function sanitizeModel(raw: string): string | null {
+  const model = raw.trim().replace(/\s+/g, ' ')
+  const display = model.slice(0, 64)
+  return display && isSafeModelName(model) && isSafeModelName(display) ? display : null
 }
 
 function stripHomePrefix(workdir: string): { relative: string; isHomeRoot: boolean } {
@@ -158,8 +170,13 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
   let streamJson = false
   let mode: Job['mode'] = null
   let workdir: string | null = null
-  let model = ''
-  let modelDisplay: string | null = null
+  let sawExplicitModel = false
+  let explicitRaw = ''
+  let explicitModel: string | null = null
+  let configRaw = ''
+  let configModel: string | null = null
+  let codexProfile: string | null = null
+  let ignoreUserConfig = false
   let cursor = 0
   while (cursor < args.length) {
     const token = word(args, cursor)
@@ -179,12 +196,14 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
     }
     const equals = token.value.indexOf('=')
     const key = equals < 0 ? token.value : token.value.slice(0, equals)
-    if (key === '-p' || key === '--print') {
+    if ((engine !== 'codex' && key === '-p') || key === '--print') {
       print = true
       if (engine !== 'codex') headless = true
     }
     if (key === '--stream-json') streamJson = true
-    if (!optionValues.has(key)) continue
+    if (engine === 'codex' && key === '--ignore-user-config') ignoreUserConfig = true
+    const takesValue = optionValues.has(key) || (engine === 'codex' && key === '-p')
+    if (!takesValue) continue
     const isDirectory = engine === 'codex' && (key === '-C' || key === '--cd')
     const start = equals < 0 ? cursor : args.indexOf('=', token.start) + 1
     const argument = equals >= 0 && start === token.end ? { start, end: start, value: '' } : word(args, start)
@@ -195,8 +214,20 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
     if ((key === '--input-format' || key === '--output-format') && value === 'stream-json') streamJson = true
     if (isDirectory) workdir = value || null
     if (key === '--model' || key === '-m') {
-      model = value.toLowerCase()
-      modelDisplay = sanitizeModel(value)
+      sawExplicitModel = true
+      explicitRaw = value
+      explicitModel = sanitizeModel(value)
+    }
+    if (engine === 'codex' && (key === '-c' || key === '--config')) {
+      const setting = /^model=(.*)$/.exec(value)
+      if (setting) {
+        const unwrapped = setting[1].replace(/^(['"])(.*)\1$/, '$2')
+        configRaw = unwrapped
+        configModel = sanitizeModel(unwrapped)
+      }
+    }
+    if (engine === 'codex' && (key === '-p' || key === '--profile')) {
+      codexProfile = profileName.test(value) ? value : null
     }
     if (engine === 'codex' && (key === '--sandbox' || key === '-s')) {
       if (value === 'read-only') mode = 'readonly'
@@ -210,9 +241,15 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
     }
   }
   if (!headless || (streamJson && !print)) return null
+  const effectiveRaw = sawExplicitModel ? explicitRaw : configRaw
+  const modelDisplay = sawExplicitModel ? explicitModel : configModel
+  const model = (modelDisplay ?? '').toLowerCase()
   if (engine === 'claude' && model.includes('mythos')) engine = 'mythos'
   if (engine === 'agy' && model.includes('carbon')) engine = 'carbon'
-  return { engine, mode, workdir, source: 'cli', model: modelDisplay }
+  return {
+    engine, mode, workdir, source: 'cli', model: modelDisplay,
+    profile: codexProfile, ignoreUserConfig, hasExplicitModel: Boolean(effectiveRaw.trim())
+  }
 }
 
 function scriptPath(command: string, first: ReturnType<typeof word>) {
@@ -259,7 +296,8 @@ function inspect(command: string, paths: string[]): Job | 'managed' | 'session' 
     if (!parts) return null
     return {
       engine: parts[1], mode: parts[2] as Job['mode'],
-      workdir: wrapperDirectory(parts[3] ?? '', paths), source: 'wrapper', model: null
+      workdir: wrapperDirectory(parts[3] ?? '', paths), source: 'wrapper', model: null,
+      profile: null, ignoreUserConfig: false, hasExplicitModel: false
     }
   }
   const cli = name === 'codex.js' ? 'codex' : name
@@ -267,7 +305,7 @@ function inspect(command: string, paths: string[]): Job | 'managed' | 'session' 
   return parseCli(cli, args, paths) ?? 'session'
 }
 
-export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: string[], now = Date.now()): DelegatedWorker[] {
+function parseDelegatedWorkersWithHints(psOutput: string, knownWorkspacePaths: string[], now = Date.now()) {
   const processes = new Map<number, PsRow>()
   for (const line of psOutput.split('\n')) {
     const fields = /^\s*(\d+)\s+(\d+)\s+([0-9:-]+)\s+(.+?)\s*$/.exec(line)
@@ -278,6 +316,7 @@ export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: str
   }
   const paths = knownWorkspacePaths.filter(Boolean).map(path => path.normalize('NFC')).sort((a, b) => b.length - a.length)
   const candidates = new Map<number, DelegatedWorker>()
+  const candidateHints = new Map<number, WorkerHints>()
   const managed = new Set<number>()
   const interactive = new Set<number>()
   for (const row of processes.values()) {
@@ -285,17 +324,20 @@ export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: str
     if (job === 'managed') managed.add(row.pid)
     else if (job === 'session') interactive.add(row.pid)
     else if (job) {
+      const { profile, ignoreUserConfig, hasExplicitModel, ...fields } = job
+      candidateHints.set(row.pid, { profile, ignoreUserConfig, hasExplicitModel })
       const elapsedSec = parseEtime(row.etime)
       const folderName = job.workdir && !stripHomePrefix(job.workdir).isHomeRoot
         ? basename(job.workdir.replace(/\\/g, '/')) : null
       candidates.set(row.pid, {
-        id: `delegated:${row.pid}`, pid: row.pid, ...job, folderName,
+        id: `delegated:${row.pid}`, pid: row.pid, ...fields, folderName,
         model: job.model ?? null, shortPath: formatShortPath(job.workdir),
         elapsedSec, startedAt: now - elapsedSec * 1000
       })
     }
   }
   const roots = new Map<number, DelegatedWorker>()
+  const hints = new Map<number, WorkerHints>()
   for (const candidate of candidates.values()) {
     let root: DelegatedWorker | undefined
     let belowManagedSession: DelegatedWorker | undefined
@@ -324,14 +366,192 @@ export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: str
     }
     if (!root) continue
     const existing = roots.get(root.pid) ?? { ...root }
+    const rootHint = hints.get(root.pid) ?? { ...candidateHints.get(root.pid)! }
     if (existing.source === 'wrapper') {
+      const childHint = candidateHints.get(candidate.pid)
+      if (childHint?.hasExplicitModel) rootHint.hasExplicitModel = true
+      if (childHint?.ignoreUserConfig) rootHint.ignoreUserConfig = true
+      if (!rootHint.profile && childHint?.profile) rootHint.profile = childHint.profile
       if (!existing.model && candidate.model) existing.model = candidate.model
       if (existing.engine !== 'mythos' && existing.engine !== 'carbon' &&
           (candidate.engine === 'mythos' || candidate.engine === 'carbon')) existing.engine = candidate.engine
     }
     roots.set(root.pid, existing)
+    hints.set(root.pid, rootHint)
   }
-  return [...roots.values()].sort((a, b) => b.startedAt - a.startedAt || a.pid - b.pid)
+  const workers = [...roots.values()].sort((a, b) => b.startedAt - a.startedAt || a.pid - b.pid)
+  return { workers, hints }
+}
+
+export function parseDelegatedWorkers(psOutput: string, knownWorkspacePaths: string[], now = Date.now()): DelegatedWorker[] {
+  return parseDelegatedWorkersWithHints(psOutput, knownWorkspacePaths, now).workers
+}
+
+// Multiline strings, arrays and inline tables can contain apparent headers or assignments.
+function tomlLine(line: string, state: { multiline: string; depth: number }): string {
+  let inValue = state.depth > 0
+  let skip = Boolean(state.multiline) || inValue
+  let quote = ''
+  let i = 0
+  for (; i < line.length; i++) {
+    const ch = line[i]
+    if (state.multiline) {
+      if (state.multiline === '"""' && ch === '\\') i++
+      else if (line.startsWith(state.multiline, i)) {
+        i += 2
+        while (line[i + 1] === ch) i++
+        state.multiline = ''
+      }
+    } else if (quote) {
+      if (quote === '"' && ch === '\\') i++
+      else if (ch === quote) quote = ''
+    } else if (ch === '#') {
+      break
+    } else if (ch === '=') {
+      inValue = true
+    } else if (inValue && (ch === '[' || ch === '{')) {
+      state.depth++
+    } else if (state.depth && (ch === ']' || ch === '}')) {
+      state.depth--
+    } else if (ch === '"' || ch === "'") {
+      if (line.startsWith(ch.repeat(3), i)) {
+        state.multiline = ch.repeat(3)
+        skip = true
+        i += 2
+      } else {
+        quote = ch
+      }
+    }
+  }
+  return skip ? '' : line.slice(0, i).trim()
+}
+
+function tomlString(token: string): string {
+  if (token.startsWith('"')) return token.slice(1, -1).replace(/\\(["\\])/g, '$1')
+  if (token.startsWith("'")) return token.slice(1, -1)
+  return token
+}
+
+export function parseCodexConfigModel(tomlText: string, profile?: string | null): string | null {
+  const state = { multiline: '', depth: 0 }
+  const profileModels = new Map<string, string>()
+  let inRoot = true
+  let sectionProfile: string | null = null
+  let rootProfile: string | null = null
+  let rootModel: string | null = null
+  for (const raw of tomlText.split('\n')) {
+    const line = tomlLine(raw, state)
+    if (line.startsWith('[')) {
+      const header = /^\[\s*(?:profiles|"profiles"|'profiles')\s*\.\s*([A-Za-z0-9_-]+|'[^']*'|"(?:\\.|[^"\\])*")\s*\]$/.exec(line)
+      inRoot = false
+      sectionProfile = header ? tomlString(header[1]) : null
+      continue
+    }
+    if (inRoot) {
+      const setting = /^profile\s*=\s*('[^']*'|"(?:\\.|[^"\\])*")$/.exec(line)
+      if (setting) rootProfile = tomlString(setting[1])
+    }
+    const setting = /^model\s*=\s*('[^']*'|"(?:\\.|[^"\\])*")$/.exec(line)
+    if (setting) {
+      const model = tomlString(setting[1])
+      if (inRoot) rootModel = model
+      else if (sectionProfile !== null) profileModels.set(sectionProfile, model)
+    }
+  }
+  const selectedProfile = profile ?? rootProfile
+  return sanitizeModel((selectedProfile ? profileModels.get(selectedProfile) : undefined) ?? rootModel ?? '')
+}
+
+export function parseClaudeSettingsModel(jsonText: string): string | null {
+  try {
+    const parsed = JSON.parse(jsonText)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.model === 'string'
+      ? sanitizeModel(parsed.model) : null
+  } catch {
+    return null
+  }
+}
+
+async function readConfigText(filePath: string, signal?: AbortSignal): Promise<string | null> {
+  signal?.throwIfAborted()
+  let handle
+  try {
+    handle = await open(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    const info = await handle.stat()
+    if (!info.isFile() || info.size > MAX_CONFIG_BYTES) return null
+    return await handle.readFile({ encoding: 'utf8', signal })
+  } catch {
+    signal?.throwIfAborted()
+    return null
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+function resolveProjectDir(workdir: string | null): string | null {
+  if (!workdir) return null
+  if (workdir === '~' || workdir.startsWith('~/') || workdir.startsWith('~\\')) return join(homedir(), workdir.slice(2))
+  return isAbsolute(workdir) ? workdir : null
+}
+
+export async function resolveDefaultWorkerModels(workers: DelegatedWorker[], options?: {
+  hints?: Map<number, WorkerHints>
+  readText?: (filePath: string) => Promise<string | null>
+  codexHome?: string
+  claudeConfigDir?: string
+  signal?: AbortSignal
+}): Promise<DelegatedWorker[]> {
+  const signal = options?.signal
+  signal?.throwIfAborted()
+  const codexHome = options?.codexHome ?? (process.env.CODEX_HOME || join(homedir(), '.codex'))
+  const claudeConfigDir = options?.claudeConfigDir ?? (process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'))
+  const readText = options?.readText ?? (path => readConfigText(path, signal))
+  const reads = new Map<string, Promise<string | null>>()
+  function read(path: string) {
+    signal?.throwIfAborted()
+    let pending = reads.get(path)
+    if (!pending) {
+      pending = readText(path)
+      reads.set(path, pending)
+    }
+    return pending
+  }
+
+  async function modelFor(w: DelegatedWorker): Promise<string | null> {
+    const hint = options?.hints?.get(w.pid)
+    if (!w.model && hint?.hasExplicitModel) return null
+    if (w.model) return isSafeModelName(w.model) ? w.model : null
+    if (w.engine === 'codex') {
+      if (hint?.ignoreUserConfig) return null
+      const profile = hint?.profile && profileName.test(hint.profile) ? hint.profile : null
+      if (profile) {
+        const text = await read(join(codexHome, profile + '.config.toml'))
+        const model = text && parseCodexConfigModel(text, null)
+        if (model) return model
+      }
+      const text = await read(join(codexHome, 'config.toml'))
+      return text === null ? null : parseCodexConfigModel(text, profile)
+    }
+    if (w.engine === 'claude') {
+      const projectDir = resolveProjectDir(w.workdir)
+      const dirs = projectDir ? [join(projectDir, '.claude'), claudeConfigDir] : [claudeConfigDir]
+      for (const dir of dirs) {
+        for (const name of ['settings.local.json', 'settings.json']) {
+          const text = await read(join(dir, name))
+          const model = text && parseClaudeSettingsModel(text)
+          if (model) return model
+        }
+      }
+    }
+    return null
+  }
+
+  const resolved = await Promise.all(workers.map(async worker => {
+    const model = await modelFor(worker)
+    return model === worker.model ? worker : { ...worker, model }
+  }))
+  signal?.throwIfAborted()
+  return resolved
 }
 
 function isUtf8Locale(value?: string): boolean {
@@ -355,5 +575,6 @@ export async function scanLocalDelegatedWorkers(knownWorkspacePaths: string[], s
       (error, stdout) => error ? reject(error) : resolve(stdout))
   })
   signal?.throwIfAborted()
-  return parseDelegatedWorkers(output, knownWorkspacePaths)
+  const { workers, hints } = parseDelegatedWorkersWithHints(output, knownWorkspacePaths)
+  return await resolveDefaultWorkerModels(workers, { hints, signal })
 }

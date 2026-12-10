@@ -93,6 +93,36 @@ test('snapshot identifies the current workspace, dispatched tasks and agents in 
   }
 })
 
+test('normalizes optional host model fields in roster items and omits unsafe paths', async () => {
+  const longModel = 'x'.repeat(80)
+  const agents = [
+    { ...agent('primary'), model: '  model   v2\nfast  ', modelId: 'other', modelName: 'fallback' },
+    { ...agent('identifier'), model: '../local/file', modelId: 'group/model:tag[1m]', modelName: 'fallback' },
+    { ...agent('name'), model: null, modelId: ' ', modelName: longModel },
+    agent('missing'),
+    { ...agent('absolute'), model: '/private/models/local.bin' },
+    { ...agent('windows'), modelId: 'D:\\models\\local.bin' },
+    { ...agent('longPath'), modelName: longModel + '/models/local.bin' }
+  ]
+  const worker = await mountWorker({ ...main, default: (orca: Api) => {
+    // The current host schema drops future fields, so supply its extended agents.list response here.
+    const call: Api['host']['call'] = async (method, ...args) => {
+      const result = await orca.host.call(method, ...args)
+      return method === 'agents.list' ? { ...result, agents } : result
+    }
+    main.default({ ...orca, host: { ...orca.host, call } })
+  } }, { host: rosterHost() })
+  try {
+    const { items } = await snapshot(worker)
+    assert.equal(items.length, agents.length)
+    const models = Object.fromEntries(items.filter(item => Object.hasOwn(item, 'model'))
+      .map(item => [item.terminalId, item.model]))
+    assert.deepEqual(models, { primary: 'model v2 fast', identifier: 'group/model:tag[1m]', name: 'x'.repeat(64) })
+  } finally {
+    await worker.deactivate()
+  }
+})
+
 test('queries the top 16 candidates with four concurrent reads and retains partial results', async () => {
   const working = Array.from({ length: 12 }, (_, i) => workspace('job' + String(i).padStart(2, '0')))
   const workspaces = [

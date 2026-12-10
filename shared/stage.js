@@ -416,10 +416,16 @@ export function mountStage(window, document, {
     return parts.join('/');
   }
 
-  function modelLabel(model) {
+  function isSafeModelName(model) {
     // A model argument can be a local file. Only names and registry identifiers belong in the HUD.
-    if (!model.includes('/') && !model.includes('\\')) return model;
-    return /^[\w-][\w.-]*\/[\w-][\w.:-]*$/.test(model) ? model : '';
+    return !model.includes('\\') && (!model.includes('/') || /^[\w-][\w.-]*\/[\w-][\w.:[\]-]*$/.test(model));
+  }
+
+  function modelLabel(model) {
+    if (!model) return '';
+    const clean = String(model).trim().replace(/\s+/g, ' ');
+    const display = clean.slice(0, 64);
+    return isSafeModelName(clean) && isSafeModelName(display) ? display : '';
   }
 
   function toRow(a, id) {
@@ -437,7 +443,7 @@ export function mountStage(window, document, {
       terminalId: str(a.terminalId),
       workspaceId: str(a.workspaceId) || (a.isCurrentWorkspace !== false ? workspaceIdOf(context) : ''),
       pid: a.pid,
-      workerModel: str(a.workerModel),
+      workerModel: str(a.workerModel) || str(a.model) || str(a.modelId) || str(a.modelName),
       workerSource: str(a.workerSource),
       shortPath: shortFolderLabel(a.shortPath),
       workerMode: str(a.workerMode),
@@ -520,7 +526,7 @@ export function mountStage(window, document, {
   function createRow(r) {
     const rec = {
       row: r, li: element('li', 'agent-row'), main: element('div', 'agent-main'),
-      name: element('span', 'agent-name'), status: element('span', 'pill'), cleanup: []
+      name: element('span', 'agent-name'), status: element('span', 'pill'), subtitleMode: 'none', cleanup: []
     };
     const activate = () => {
       if (disposed) return;
@@ -582,18 +588,28 @@ export function mountStage(window, document, {
     return detail.el;
   }
 
-  function formatElapsed(seconds) {
-    const minutes = Math.floor(seconds / 60);
+  function formatElapsed(startedAt, now) {
+    const minutes = Math.max(0, Math.floor((now - startedAt) / 60_000));
     if (minutes < 1) return '<1m';
     return minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
+  }
+
+  function subtitleDetailText(r, now) {
+    if (r.isDelegated && r.stateStartedAt > EPOCH_MS_THRESHOLD) {
+      const elapsed = formatElapsed(r.stateStartedAt, now);
+      return r.workerMode ? r.workerMode + ' · ' + elapsed : elapsed;
+    }
+    return r.taskTitle;
   }
 
   function updateElapsed(rec, now) {
     const r = rec.row;
     if (r.stateStartedAt <= EPOCH_MS_THRESHOLD) return;
-    const elapsed = formatElapsed(Math.max(0, Math.floor((now - r.stateStartedAt) / 1000)));
-    if (r.isDelegated) label(rec.subtitle, r.workerMode ? r.workerMode + ' · ' + elapsed : elapsed);
-    else if (r.status !== 'done') label(rec.elapsed, elapsed);
+    if (r.isDelegated) {
+      const text = subtitleDetailText(r, now);
+      if (rec.subtitleMode === 'parts' && rec.taskText) label(rec.taskText, text);
+      else if (rec.subtitle) label(rec.subtitle, text);
+    } else if (r.status !== 'done' && rec.elapsed) label(rec.elapsed, formatElapsed(r.stateStartedAt, now));
   }
 
   function updateRow(rec, r, now) {
@@ -633,10 +649,40 @@ export function mountStage(window, document, {
     }
     reconcileChildren(rec.main, chips);
     const children = [rec.main];
-    if (r.taskTitle || (live && r.isDelegated)) {
+    const model = modelLabel(r.workerModel);
+    const detailText = subtitleDetailText(r, now);
+    if (model || detailText) {
       rec.subtitle ||= element('div', 'agent-task');
-      if (!live || !r.isDelegated) label(rec.subtitle, r.taskTitle);
+      if (model) {
+        if (rec.subtitleMode === 'text') {
+          rec.subtitle.textContent = '';
+          rec.subtitle.title = '';
+        }
+        rec.subtitleMode = 'parts';
+        rec.subtitle.className = 'agent-task has-model';
+        rec.modelChip ||= element('span', 'pill pill-model');
+        label(rec.modelChip, model);
+        const subNodes = [rec.modelChip];
+        if (detailText) {
+          rec.taskText ||= element('span', 'agent-task-text');
+          label(rec.taskText, detailText);
+          subNodes.push(rec.taskText);
+        }
+        reconcileChildren(rec.subtitle, subNodes);
+      } else {
+        if (rec.subtitle.children.length) reconcileChildren(rec.subtitle, []);
+        rec.subtitleMode = 'text';
+        rec.subtitle.className = 'agent-task';
+        label(rec.subtitle, detailText);
+      }
       children.push(rec.subtitle);
+    } else {
+      if (rec.subtitle) {
+        if (rec.subtitle.children.length) reconcileChildren(rec.subtitle, []);
+        rec.subtitle.textContent = '';
+        rec.subtitle.title = '';
+      }
+      rec.subtitleMode = 'none';
     }
     updateElapsed(rec, now);
     if (expanded) children.push(updateDetail(rec, r));
@@ -1113,6 +1159,7 @@ export function mountStage(window, document, {
       sessionId: str(a.sessionId) || undefined,
       title: str(a.title) || undefined,
       agent: str(a.agent) || undefined,
+      model: str(a.model) || str(a.modelId) || str(a.modelName) || str(a.mainAgent?.model) || undefined,
       state: status || undefined,
       status: status || undefined,
       stateStartedAt: finite(start) ? start : undefined,

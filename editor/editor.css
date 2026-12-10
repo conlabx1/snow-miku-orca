@@ -371,6 +371,33 @@ body.is-resizing { cursor: ns-resize; user-select: none; }
 .agent-row .pill { max-width: 30%; flex: none; }
 .agent-row .pill-ws { max-width: 24%; border-style: dashed; color: var(--muted); }
 .pill-worker { color: var(--done); background: var(--wash); }
+.agent-task.has-model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  overflow: visible;
+}
+.agent-task-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-row .pill-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 68%;
+  padding: 0 5px;
+  font-family: var(--orca-font-mono, ui-monospace, Menlo, monospace);
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--inset);
+  border-color: var(--line);
+}
+.agent-row .pill-model:only-child { max-width: 100%; }
 .agent-row.is-delegated { border-left: 2px solid var(--delegated-edge); padding-left: 5px; }
 .agent-row.is-actionable { cursor: pointer; }
 .agent-row.is-actionable:hover, .agent-row.is-expanded { background-color: var(--wash); }

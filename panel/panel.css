@@ -647,6 +647,33 @@ body.theme-light .agent-row .pill-ws { border-color: rgba(16, 36, 58, 0.35); }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.agent-task.has-model {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  overflow: visible;
+}
+.agent-task-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-row .pill-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 68%;
+  padding: 0 5px;
+  font-family: var(--orca-font-mono, ui-monospace, Menlo, monospace);
+  font-size: 9.5px;
+  line-height: 14px;
+  color: var(--hud-fg);
+  background: var(--pill-bg);
+  border-color: var(--hud-border);
+}
+.agent-row .pill-model:only-child { max-width: 100%; }
 
 .agent-empty {
   color: var(--hud-muted);

@@ -2,6 +2,10 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.8
+
+The right sidebar and the `.snowmiku` Main Stage show the active model in a pill directly below each delegated CLI worker when the model is available. The roster reads CLI model flags, including those on child processes of `agy-opus` and `agy-sonnet` wrappers. For Codex it recognizes `-c model=...` and resolves `--profile` and `config.toml` settings. For Claude it checks project and user `settings*.json` files. Orca agents also show a model pill when the host supplies `model`, `modelId` or `modelName`.
+
 ## Changes in v0.4.7
 
 Use the sliders button in the right sidebar header or the Main Stage masthead to hide or show the stage controls. The live agent and worker roster stays visible with its resize handle. The sidebar saves this choice in its preferences. Main Stage saves it in each `.snowmiku` file and disables the button for read-only files.

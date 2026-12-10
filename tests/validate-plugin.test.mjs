@@ -1,8 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
-import { decodePsVis, psEnvironment, parseDelegatedWorkers, parseEtime, formatElapsed } from '../worker/delegated.ts'
+import {
+  decodePsVis, psEnvironment, parseDelegatedWorkers, parseEtime, formatElapsed,
+  parseCodexConfigModel, parseClaudeSettingsModel, resolveDefaultWorkerModels, scanLocalDelegatedWorkers
+} from '../worker/delegated.ts'
 import { mountPanel } from '../panel/panel.js'
 import { connectStoredPrefs } from '../shared/storage.js'
 import { mountEditor } from '../editor/editor.js'
@@ -167,7 +172,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.7')
+  assert.equal(manifest.version, '0.4.8')
   assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
@@ -479,6 +484,24 @@ function declarations(css, selector) {
   return rule[2].split(';').map(declaration => declaration.trim().replace(/\s+/g, ' ').replace(/\s*([:,])\s*/g, '$1'))
 }
 
+test('both frames size model pills beside truncated roster task text', () => {
+  for (const frame of ['panel', 'editor']) {
+    const css = fs.readFileSync(path.join(ROOT, frame, frame + '.css'), 'utf8')
+    assert.ok(declarations(css, '.agent-task.has-model').includes('display:flex'))
+    const task = declarations(css, '.agent-task-text')
+    assert.ok(task.includes('min-width:0'))
+    assert.ok(task.includes('text-overflow:ellipsis'))
+    const model = declarations(css, '.agent-row .pill-model')
+    assert.ok(model.includes('max-width:68%'))
+    assert.ok(model.includes('flex:0 1 auto'))
+    assert.ok(declarations(css, '.agent-row .pill-model:only-child').includes('max-width:100%'))
+    if (frame === 'editor') {
+      const generalRule = css.indexOf('.agent-row .pill {')
+      assert.ok(generalRule >= 0 && generalRule < css.indexOf('.agent-row .pill-model {'))
+    }
+  }
+})
+
 test('panel and editor styles bound the roster during and after resizing', () => {
   const panel = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
   const editor = fs.readFileSync(path.join(ROOT, 'editor/editor.css'), 'utf8')
@@ -683,6 +706,11 @@ function mountFrame({ frame = 'panel', visibility = 'visible', isDark = true, pl
       this._classes = new Set(String(val).split(/\s+/).filter(Boolean))
     }
     get className() { return [...this._classes].join(' ') }
+    set textContent(value) {
+      for (const child of [...this.children]) this.removeChild(child)
+      this.ownText = value
+    }
+    get textContent() { return this.ownText + this.children.map(child => child.textContent).join('') }
     get firstChild() { return this.children[0] || null }
     appendChild(node) {
       if (node.tag === 'frag') {
@@ -1736,6 +1764,96 @@ function delegatedItem(extra = {}) {
 }
 
 for (const frame of ['panel', 'editor']) {
+  test(frame + ' keeps the collapsed model pill while the delegated timer advances', async t => {
+    const now = Date.now()
+    t.mock.timers.enable({ apis: ['Date'], now })
+    const p = mountFrame({ frame, plugin: true })
+    const delegate = delegatedItem({ workerModel: 'registry/model[1m]', stateStartedAt: now - 180_000 })
+    p.pluginRequests[0].resolve(snowSnapshot([delegate]))
+    await flushMicrotasks()
+    const [row] = p.rows()
+    assert.equal(row.getAttribute('aria-expanded'), 'false')
+    const [main, subtitle] = row.children
+    assert.deepEqual(main.children.map(chip => chip.textContent), ['Helper', 'delegated', 'child-wt', 'working'])
+    assert.equal(subtitle.className, 'agent-task has-model')
+    const [chip, detail] = subtitle.children
+    assert.equal(chip.className, 'pill pill-model')
+    assert.equal(chip.textContent, delegate.workerModel)
+    assert.equal(detail.className, 'agent-task-text')
+    assert.equal(detail.textContent, 'write · 3m')
+    t.mock.timers.tick(60_000)
+    const [timer] = p.intervals.values()
+    timer.fn()
+    assert.equal(subtitle.children[0], chip)
+    assert.equal(subtitle.children[1], detail)
+    assert.equal(detail.textContent, 'write · 4m')
+    assert.equal(detail.title, detail.textContent)
+    row.fire('click')
+    for (const workerModel of ['/private/models/weights', 'C:\\private\\weights', '../weights']) {
+      p.push('roster.updated', snowSnapshot([{ ...delegate, workerModel }]))
+      assert.equal(subtitle.className, 'agent-task')
+      assert.equal(subtitle.textContent, 'write · 4m')
+      assert.ok(!row.textContent.includes(workerModel))
+    }
+    p.close()
+  })
+
+  test(frame + ' displays native agent model fields and follows live status updates', async () => {
+    const p = mountFrame({ frame })
+    const agent = SNOW_ITEMS[3]
+    const status = { terminalId: agent.terminalId, workspaceId: agent.workspaceId, state: 'working' }
+    p.hostCalls[0].resolve({ workspaceId: 'here' })
+    p.hostCalls[1].resolve({ agents: [{ ...agent, model: 'current' }] })
+    await flushMicrotasks()
+    const [row] = p.rows()
+    const subtitle = row.children[1]
+    assert.equal(subtitle.className, 'agent-task has-model')
+    assert.deepEqual(subtitle.children.map(node => node.textContent), ['current'])
+    for (const patch of [{ model: 'version-a' }, { modelId: 'version-b' }, { modelName: 'version-c' }, { mainAgent: { model: 'version-d' } }]) {
+      p.emit('agent.status.changed', { ...status, ...patch, taskTitle: 'Review' })
+      const model = patch.model ?? patch.modelId ?? patch.modelName ?? patch.mainAgent.model
+      assert.deepEqual(subtitle.children.map(node => node.textContent), [model, 'Review'])
+      assert.deepEqual(subtitle.children.map(node => node.className), ['pill pill-model', 'agent-task-text'])
+    }
+    p.emit('agent.status.changed', { ...status, model: '  Long\t  model\n' + 'x'.repeat(80) + '  ' })
+    assert.deepEqual(subtitle.children.map(node => node.textContent), ['Long model ' + 'x'.repeat(53), 'Review'])
+    for (const model of ['./private.bin', 'x'.repeat(70) + '/../id', 'x'.repeat(63) + '/id']) {
+      p.emit('agent.status.changed', { ...status, model })
+      assert.equal(subtitle.textContent, 'Review')
+      assert.equal(subtitle.children.length, 0)
+      assert.ok(!row.textContent.includes(model))
+    }
+    p.close()
+  })
+
+  test(frame + ' clears subtitle text and children when an existing row changes format', async () => {
+    const p = mountFrame({ frame, plugin: true })
+    const snapshot = fields => snowSnapshot([{ ...SNOW_ITEMS[3], ...fields }])
+    p.pluginRequests[0].resolve(snapshot({ modelId: 'first', taskTitle: 'Initial task' }))
+    await flushMicrotasks()
+    const [row] = p.rows()
+    const subtitle = row.children[1]
+    assert.equal(subtitle.textContent, 'firstInitial task')
+    p.push('roster.updated', snapshot({ taskTitle: 'Plain text' }))
+    assert.equal(subtitle.children.length, 0)
+    assert.equal(subtitle.textContent, 'Plain text')
+    assert.equal(subtitle.title, 'Plain text')
+    p.push('roster.updated', snapshot({ modelName: 'second', taskTitle: 'New task' }))
+    assert.equal(subtitle.textContent, 'secondNew task')
+    assert.equal(subtitle.title, '')
+    assert.equal(subtitle.children.length, 2)
+    p.push('roster.updated', snapshot({}))
+    assert.equal(row.children.length, 1)
+    assert.equal(subtitle.children.length, 0)
+    assert.equal(subtitle.textContent, '')
+    assert.equal(subtitle.title, '')
+    p.push('roster.updated', snapshot({ taskTitle: 'Last task' }))
+    assert.equal(row.children[1], subtitle)
+    assert.equal(subtitle.textContent, 'Last task')
+    assert.equal(subtitle.children.length, 0)
+    p.close()
+  })
+
   test(frame + ' restores Workers scope, filters rows and updates both empty states', async () => {
     const p = mountFrame({ frame, plugin: true })
     p.storageReads[0].resolve(null)
@@ -1932,7 +2050,7 @@ test('elapsed labels use real timestamps and advance locally only while visible'
   const frame = mountFrame({ plugin: true })
   const active = { ...SNOW_ITEMS[3], stateStartedAt: now - 180_000 }
   const ended = { ...SNOW_ITEMS[0], stateStartedAt: now - 5 }
-  const delegate = delegatedItem({ stateStartedAt: active.stateStartedAt })
+  const delegate = delegatedItem({ stateStartedAt: active.stateStartedAt, workerModel: null })
   frame.pluginRequests[0].resolve(snowSnapshot([active, ended, delegate]))
   await flushMicrotasks()
   const badge = row => row.firstChild.children.find(el => el.classList.contains('pill-elapsed'))
@@ -2871,7 +2989,7 @@ test('unquoted wrapper directories exclude trailing quoted prompt text', () => {
 })
 
 test('delegated wrapper accepts its supported engines and rejects unknown engines or modes', () => {
-  const engines = ['codex', 'claude', 'mythos', 'carbon', 'gemini', 'opencode', 'aider', 'amp']
+  const engines = ['codex', 'claude', 'mythos', 'carbon', 'agy-opus', 'agy-sonnet', 'gemini', 'opencode', 'aider', 'amp']
   for (const engine of engines) {
     const [worker] = parseDelegatedWorkers('150 1 00:04 /tools/run-worker.sh ' + engine + ' write', [], 10000)
     assert.equal(worker.engine, engine)
@@ -2897,6 +3015,7 @@ test('a flattened wrapper script path can contain spaces and a relative prompt s
 test('delegated process ancestry promotes model names while preserving wrapper metadata and independent CLI jobs', () => {
   for (const [wrapperEngine, cli, engine, model] of [
     ['claude', '/usr/bin/claude -p --permission-mode plan --model Claude-Mythos', 'mythos', 'Claude-Mythos'],
+    ['agy-opus', '/usr/bin/agy -p --model claude-opus-5-5', 'agy-opus', 'claude-opus-5-5'],
     ['gemini', '/usr/bin/agy --print --mode plan --model carbon-preview', 'carbon', 'carbon-preview']
   ]) {
     const lines = [
@@ -2933,6 +3052,45 @@ test('delegated display metadata bounds model text and shows only the last two d
     const [worker] = parseDelegatedWorkers('301 1 00:02 codex exec ' + option + ' --cd ' + workdir + ' check', [])
     assert.deepEqual([worker.model, worker.shortPath], [model, shortPath])
   }
+})
+
+test('delegated CLI model flags take priority over exact Codex model overrides', () => {
+  for (const [args, expected] of [
+    ['-c model="gpt-5.4"', 'gpt-5.4'],
+    ['--config model=o3', 'o3'],
+    ["--config=\"model='Quoted Model'\"", 'Quoted Model'],
+    ['-m explicit -c model=config', 'explicit'],
+    ['-c model=config --model=explicit', 'explicit'],
+    ['-c model=config -m previous --model ""', null],
+    ['-c model_reasoning_effort=high -c model_provider=provider', null],
+    ['-m registry/model:variant[1m]', 'registry/model:variant[1m]'],
+    ['-m ../local.bin', null],
+    ['-m /models/local.bin', null],
+    ['-m C:\\models\\local.bin', null],
+    ['-m ' + 'a'.repeat(65) + '/nested/local.bin', null]
+  ]) {
+    const [worker] = parseDelegatedWorkers('10 1 00:01 codex exec ' + args, [])
+    assert.equal(worker.model, expected, args)
+  }
+})
+
+test('Codex consumes a profile before exec and keeps profile hints private', () => {
+  const [worker] = parseDelegatedWorkers('10 1 00:01 codex -p fast exec -m selected', [], 2000)
+  assert.deepEqual(worker, {
+    id: 'delegated:10', pid: 10, engine: 'codex', mode: null, model: 'selected',
+    workdir: null, folderName: null, shortPath: null, elapsedSec: 1, startedAt: 1000, source: 'cli'
+  })
+  assert.deepEqual(parseDelegatedWorkers('10 1 00:01 codex exec -p fast --stream-json', []), [])
+})
+
+test('readonly agy-sonnet wrappers adopt the child print model', () => {
+  const workers = parseDelegatedWorkers([
+    '10 1 00:02 run-worker.sh agy-sonnet readonly /work/app',
+    '11 10 00:01 agy -p --model claude-sonnet-5-5'
+  ].join('\n'), [])
+  assert.deepEqual(workers.map(w => [w.engine, w.mode, w.model]), [
+    ['agy-sonnet', 'readonly', 'claude-sonnet-5-5']
+  ])
 })
 
 test('headless Codex, Claude, and AGY workers identify engines, modes, and working directories', () => {
@@ -2994,6 +3152,263 @@ test('an Orca session can launch independent direct headless workers', () => {
       '503 502 00:02 /opt/bin/codex exec --sandbox read-only check'
     ].join('\n')
     assert.deepEqual(parseDelegatedWorkers(ps, []).map(w => [w.pid, w.mode]), [[503, 'readonly']])
+  }
+})
+
+test('Codex config resolves root and quoted profile names and skips unrelated settings', () => {
+  const text = [
+    'model = "root#model" # root comment',
+    'model_provider = "unused"',
+    '[profiles.fast] # profile comment',
+    'model_reasoning_effort = "high"',
+    'model = \'fast#model\' # trailing comment',
+    '[profiles."my.prof"]',
+    'model = "registry/preview:1[large]"',
+    "[profiles.'small.prof']",
+    String.raw`model = "small \"quoted\" model"`,
+    '[mcp_servers.x]',
+    'model = "wrong section"',
+    '[[array]]',
+    'model = "wrong table"'
+  ].join('\n')
+  for (const [profile, expected] of [
+    [null, 'root#model'], ['missing', 'root#model'], ['fast', 'fast#model'],
+    ['my.prof', 'registry/preview:1[large]'], ['small.prof', 'small "quoted" model']
+  ]) assert.equal(parseCodexConfigModel(text, profile), expected)
+  const withRootProfile = 'profile = "fast" # default\n' + text
+  assert.equal(parseCodexConfigModel(withRootProfile), 'fast#model')
+  assert.equal(parseCodexConfigModel(withRootProfile, null), 'fast#model')
+  assert.equal(parseCodexConfigModel(withRootProfile, 'my.prof'), 'registry/preview:1[large]')
+  assert.equal(parseCodexConfigModel(withRootProfile, 'missing'), 'root#model')
+  assert.equal(parseCodexConfigModel('model_provider = "other"\nmodel_reasoning_effort = "high"'), null)
+  assert.equal(parseCodexConfigModel('model = "root"\n[[profiles.fast]]\nmodel = "wrong"', 'fast'), 'root')
+  assert.equal(parseCodexConfigModel('matrix = [\n  [1, 2],\n]\nmodel = "visible"'), 'visible')
+})
+
+test('Codex config ignores multiline string contents and rejects unsafe selected model names', () => {
+  for (const quote of ['"""', "'''"]) {
+    const text = [
+      'model = "root"', 'instructions = ' + quote,
+      '[profiles.fast]', 'model = "hidden"', quote,
+      'other = ' + quote + 'short text' + quote,
+      "[profiles.'real']", 'model = "visible"'
+    ].join('\n')
+    assert.equal(parseCodexConfigModel(text, 'fast'), 'root')
+    assert.equal(parseCodexConfigModel(text, 'real'), 'visible')
+  }
+  for (const unsafe of ['/tmp/private.bin', '../relative.bin', 'sub/dir/private.bin', 'C:\\\\private.bin']) {
+    assert.equal(parseCodexConfigModel('model = "' + unsafe + '"'), null)
+    assert.equal(parseCodexConfigModel('model = "root"\n[profiles.fast]\nmodel = "' + unsafe + '"', 'fast'), null)
+  }
+})
+
+test('Claude settings accept a top level model string and reject invalid JSON or local paths', () => {
+  assert.equal(parseClaudeSettingsModel('{"model":"  opus[1m]  "}'), 'opus[1m]')
+  for (const text of [
+    '', 'broken', 'null', '42', '[]', '[{"model":"nested"}]', '{"other":{"model":"nested"}}',
+    '{"model":21}', '{"model":"../files"}', '{"model":"/fixture/file"}', '{"model":"C:\\\\models\\\\file"}'
+  ]) assert.equal(parseClaudeSettingsModel(text), null, text)
+})
+
+test('Codex defaults honor per-file and inline profiles and memoize shared reads per scan', async () => {
+  const workers = parseDelegatedWorkers([
+    '1 0 00:01 codex exec', '2 0 00:01 codex exec', '3 0 00:01 codex exec',
+    '4 0 00:01 codex exec', '5 0 00:01 codex exec -m explicit', '6 0 00:01 codex exec'
+  ].join('\n'), [], 2000)
+  const codexHome = path.resolve('/fixture/codex')
+  const config = path.join(codexHome, 'config.toml')
+  const profile = path.join(codexHome, 'fast.config.toml')
+  const reads = []
+  const options = {
+    codexHome,
+    hints: new Map([
+      [2, { profile: 'fast', ignoreUserConfig: false, hasExplicitModel: false }],
+      [3, { profile: 'fast', ignoreUserConfig: false, hasExplicitModel: false }],
+      [4, { profile: 'ignored', ignoreUserConfig: true, hasExplicitModel: false }],
+      [5, { profile: 'explicit', ignoreUserConfig: false, hasExplicitModel: true }],
+      [6, { profile: '../escape', ignoreUserConfig: false, hasExplicitModel: false }]
+    ]),
+    async readText(file) {
+      reads.push(file)
+      if (file === config) return 'model = "base"\n[profiles.fast]\nmodel = "inline"'
+      if (file === profile) return profileText
+      assert.fail('Unexpected read: ' + file)
+    }
+  }
+  let profileText = 'model = "file"'
+  for (const expected of ['file', 'inline']) {
+    const result = await resolveDefaultWorkerModels(workers, options)
+    assert.notEqual(result, workers)
+    assert.deepEqual(result.map(w => w.model), ['base', expected, expected, null, 'explicit', 'base'])
+    assert.deepEqual(reads.sort(), [config, profile].sort())
+    reads.length = 0
+    profileText = null
+  }
+  assert.deepEqual(workers.map(w => w.model), [null, null, null, null, 'explicit', null])
+  const [unsafe] = await resolveDefaultWorkerModels([{ ...workers[0], engine: 'other', model: '/tmp/file' }], options)
+  assert.equal(unsafe.model, null)
+  assert.deepEqual(reads, [])
+})
+
+test('Claude defaults stop at the first safe model and reuse settings reads across workers', async () => {
+  const workdir = path.resolve('/fixture/project')
+  const claudeConfigDir = path.resolve('/fixture/user')
+  const files = [
+    path.join(workdir, '.claude', 'settings.local.json'), path.join(workdir, '.claude', 'settings.json'),
+    path.join(claudeConfigDir, 'settings.local.json'), path.join(claudeConfigDir, 'settings.json')
+  ]
+  const workers = parseDelegatedWorkers('1 0 00:01 claude -p task\n2 0 00:01 claude -p task', [])
+  for (const hasWorkdir of [true, false]) {
+    const candidates = hasWorkdir ? files : files.slice(2)
+    for (let index = 0; index <= candidates.length; index++) {
+      const reads = []
+      const result = await resolveDefaultWorkerModels(workers.map(w => ({ ...w, workdir: hasWorkdir ? workdir : null })), {
+        claudeConfigDir,
+        async readText(file) {
+          reads.push(file)
+          const rank = candidates.indexOf(file)
+          return rank >= index ? JSON.stringify({ model: 'choice' + rank }) : '{"model":"/private/file"}'
+        }
+      })
+      assert.deepEqual(reads, candidates.slice(0, index + 1))
+      const expected = index < candidates.length ? 'choice' + index : null
+      assert.deepEqual(result.map(w => w.model), [expected, expected])
+    }
+  }
+})
+
+test('suppressed explicit models bypass all default config reads', async () => {
+  const workers = parseDelegatedWorkers([
+    '1 0 00:01 codex exec -m /models/local.bin',
+    '2 0 00:01 codex exec -c model=../weights',
+    '3 0 00:01 claude -p -m /models/local.bin'
+  ].join('\n'), [])
+  const hints = new Map(workers.map(w => [w.pid, { profile: null, ignoreUserConfig: false, hasExplicitModel: true }]))
+  const resolved = await resolveDefaultWorkerModels(workers, {
+    hints,
+    readText(file) { assert.fail('Unexpected read: ' + file) }
+  })
+  assert.deepEqual(resolved.map(w => w.model), [null, null, null])
+})
+
+test('Claude wrapper workdirs probe project settings only for absolute or home paths', async () => {
+  const claudeConfigDir = path.resolve('/fixture/user')
+  const userSettings = path.join(claudeConfigDir, 'settings.json')
+  const userLocalSettings = path.join(claudeConfigDir, 'settings.local.json')
+  for (const [workdir, projectDir] of [
+    ['fix the login bug', null], ['~/proj', path.join(homedir(), 'proj')],
+    ['~\\proj', path.join(homedir(), 'proj')], ['~', homedir()]
+  ]) {
+    const workers = parseDelegatedWorkers('1 0 00:01 run-worker.sh claude write ' + workdir, [])
+    const reads = []
+    const resolved = await resolveDefaultWorkerModels(workers, {
+      claudeConfigDir,
+      async readText(file) {
+        reads.push(file)
+        if (file === userLocalSettings) return null
+        return file === userSettings ? '{"model":"user"}' : '{"model":"project"}'
+      }
+    })
+    assert.deepEqual(reads, projectDir ? [path.join(projectDir, '.claude', 'settings.local.json')] : [userLocalSettings, userSettings])
+    assert.equal(resolved[0].model, projectDir ? 'project' : 'user')
+  }
+})
+
+test('default config reader checks and reads the same handle within the byte limit and honors cancellation', async t => {
+  const codexHome = fs.mkdtempSync(path.join(tmpdir(), 'snow-miku-model-'))
+  t.after(() => fs.rmSync(codexHome, { recursive: true, force: true }))
+  const workers = parseDelegatedWorkers('1 0 00:01 codex exec', [])
+  const file = path.join(codexHome, 'config.toml')
+  const options = { codexHome }
+  assert.equal((await resolveDefaultWorkerModels(workers, options))[0].model, null)
+  fs.writeFileSync(file, 'model = "bounded"\n#'.padEnd(256 * 1024, 'x'))
+  const sample = await fs.promises.open(file, 'r')
+  const handlePrototype = Object.getPrototypeOf(sample)
+  await sample.close()
+  const stats = t.mock.method(handlePrototype, 'stat')
+  const reads = t.mock.method(handlePrototype, 'readFile')
+  assert.equal((await resolveDefaultWorkerModels(workers, options))[0].model, 'bounded')
+  assert.equal(stats.mock.callCount(), 1)
+  assert.equal(reads.mock.callCount(), 1)
+  const checkedHandle = stats.mock.calls[0].this
+  assert.equal(reads.mock.calls[0].this, checkedHandle)
+  assert.equal(checkedHandle.fd, -1)
+  fs.appendFileSync(file, 'x')
+  assert.equal((await resolveDefaultWorkerModels(workers, options))[0].model, null)
+  assert.equal(stats.mock.callCount(), 2)
+  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(stats.mock.calls[1].this.fd, -1)
+  await assert.rejects(resolveDefaultWorkerModels(workers, { ...options, signal: AbortSignal.abort() }), { name: 'AbortError' })
+})
+
+test('default config reader handles a writerless FIFO on POSIX and a regular file on Windows', t => {
+  const codexHome = fs.mkdtempSync(path.join(tmpdir(), 'snow-miku-model-'))
+  t.after(() => fs.rmSync(codexHome, { recursive: true, force: true }))
+  const file = path.join(codexHome, 'config.toml')
+  const windows = process.platform === 'win32'
+  if (windows) fs.writeFileSync(file, 'model = "regular"')
+  else execFileSync('mkfifo', [file])
+
+  // A blocked FIFO open would keep the test runner alive even after a test timeout.
+  const model = execFileSync(process.execPath, ['--input-type=module', '-', codexHome], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 5000,
+    killSignal: 'SIGKILL',
+    input: `
+      import { parseDelegatedWorkers, resolveDefaultWorkerModels } from './worker/delegated.ts'
+      const workers = parseDelegatedWorkers('1 0 00:01 codex exec', [])
+      const [worker] = await resolveDefaultWorkerModels(workers, { codexHome: process.argv[2] })
+      process.stdout.write(JSON.stringify(worker.model))
+    `
+  })
+  assert.equal(JSON.parse(model), windows ? 'regular' : null)
+})
+
+test('local scan carries child profile and ignore flags onto wrapper rows', async t => {
+  if (process.platform === 'win32') {
+    assert.deepEqual(await scanLocalDelegatedWorkers([]), [])
+    return
+  }
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'snow-miku-scan-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(dir, 'config.toml'), 'model = "base"\n[profiles.fast]\nmodel = "inline"')
+  fs.writeFileSync(path.join(dir, 'fast.config.toml'), 'model = "profile-file"')
+  fs.writeFileSync(path.join(dir, 'settings.json'), '{"model":"user"}')
+  fs.writeFileSync(path.join(dir, 'ps'), [
+    '#!/bin/sh', "printf '%s\\n' \\",
+    "  '11 10 00:01 codex -p fast exec' \\",
+    "  '10 0 00:02 run-worker.sh codex write' \\",
+    "  '20 0 00:02 run-worker.sh codex readonly' \\",
+    "  '21 20 00:01 codex exec --profile fast --ignore-user-config' \\",
+    "  '30 0 00:01 codex exec --profile ../escape' \\",
+    "  '40 0 00:01 codex exec -m /models/local.bin' \\",
+    "  '50 0 00:02 run-worker.sh codex write' \\",
+    "  '51 50 00:01 codex exec -c model=../weights' \\",
+    "  '60 0 00:02 run-worker.sh claude write' \\",
+    "  '61 60 00:01 claude -p -m /models/local.bin' \\",
+    "  '70 0 00:01 codex exec -c model=../weights --model=\" \"' \\",
+    "  '80 0 00:01 claude -p'"
+  ].join('\n'), { mode: 0o700 })
+  const originalPath = process.env.PATH
+  const originalHome = process.env.CODEX_HOME
+  const originalClaudeDir = process.env.CLAUDE_CONFIG_DIR
+  try {
+    process.env.PATH = dir
+    process.env.CODEX_HOME = dir
+    process.env.CLAUDE_CONFIG_DIR = dir
+    const workers = await scanLocalDelegatedWorkers([])
+    assert.deepEqual(Object.fromEntries(workers.map(w => [w.pid, w.model])), {
+      10: 'profile-file', 20: null, 30: 'base', 40: null, 50: null, 60: null, 70: 'base', 80: 'user'
+    })
+    assert.ok(workers.every(w => Object.keys(w).length === 11))
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH
+    else process.env.PATH = originalPath
+    if (originalHome === undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME = originalHome
+    if (originalClaudeDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = originalClaudeDir
   }
 })
 
@@ -3284,6 +3699,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.8'))
   assert.ok(readme.includes('## Changes in v0.4.7'))
   assert.ok(readme.includes('## Changes in v0.4.6'))
   assert.ok(readme.includes('## Changes in v0.4.5'))
