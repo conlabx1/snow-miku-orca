@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "allowJs": true,
+    "checkJs": true,
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": [
+    "shared", "editor", "panel", "worker", "types",
+    "scripts/verify.mjs", "tests/roster.test.mjs",
+    "tests/support/orca-testing-loader.mjs", "tests/support/orca-testing-shim.mjs"
+  ],
+  "exclude": [".orca", "node_modules"]
+}

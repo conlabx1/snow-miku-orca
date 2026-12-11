@@ -1,7 +1,24 @@
-// Read and merge existing settings before writing a change made during startup.
+/**
+ * @template {object} T
+ * @typedef {{change(patch: Partial<T>): void, dispose(): void}} PrefsConnection
+ */
+
+/**
+ * Read and merge existing settings before writing a change made during startup.
+ * @template {object} T
+ * @param {Partial<import('orca/host').StorageApi> | undefined} storage
+ * @param {string} key
+ * @param {(stored: unknown) => T} decode
+ * @param {(value: T) => import('orca/host').JsonValue} encode
+ * @param {(value: T) => void} replace
+ * @param {() => void} [onError]
+ * @param {() => void} [onReady]
+ * @returns {PrefsConnection<T>}
+ */
 export function connectStoredPrefs(storage, key, decode, encode, replace, onError = () => {}, onReady = () => {}) {
   let value = decode(null)
   let loading = Boolean(storage?.get)
+  /** @type {Partial<T>} */
   let earlyChanges = {}
   let retryRead = false
   let disposed = false
@@ -40,6 +57,7 @@ export function connectStoredPrefs(storage, key, decode, encode, replace, onErro
   }
 
   async function read() {
+    if (!storage?.get) return
     retryRead = false
     const version = ++readVersion
     let stored

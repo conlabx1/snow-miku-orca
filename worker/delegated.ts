@@ -1,8 +1,11 @@
 import { execFile } from 'node:child_process'
-import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { constants, type Stats } from 'node:fs'
+import { lstat, open, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
+import { isSafeModelName, sanitizeModel } from '../shared/roster.js'
+
+export { formatElapsed, sanitizeModel } from '../shared/roster.js'
 
 export type DelegatedWorker = {
   id: string
@@ -79,12 +82,6 @@ export function parseEtime(etime: string): number {
   return Number.isSafeInteger(total) ? total : 0
 }
 
-export function formatElapsed(elapsedSec: number): string {
-  const minutes = Math.floor(elapsedSec / 60)
-  if (!Number.isFinite(minutes) || minutes < 1) return '<1m'
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`
-}
-
 // ps can flatten argument boundaries. Keep quoted arguments intact where available.
 function word(text: string, offset = 0) {
   let start = offset
@@ -120,16 +117,44 @@ function knownCliDirectory(text: string, start: number, paths: string[]) {
 }
 
 function wrapperDirectory(tail: string, paths: string[]): string | null {
-  if (!tail) return null
-  if (/^["']/.test(tail)) return word(tail).value || null
-  const known = knownPath(tail, paths)
+  const clean = tail.trimEnd()
+  if (!clean) return null
+  if (/^["']/.test(clean)) return word(clean).value || null
+  const known = knownPath(clean, paths)
   if (known) return known
-  // Match the prompt boundary before any path mentioned inside a quoted prompt.
-  const prompt = /\s+(?=["']?(?:\/|~\/|\.\.?\/)|(?:"(?:\\.|[^"\\])*"|'[^']*'|\S+\.(?:txt|md|prompt|json))\s*$)/i.exec(tail)
-  return prompt ? tail.slice(0, prompt.index) : tail
+  let cursor = 0
+  while (cursor < clean.length) {
+    const gapStart = cursor
+    while (cursor < clean.length && /\s/.test(clean[cursor])) cursor++
+    const tokStart = cursor
+    if (gapStart < tokStart && /^["']?(?:\/|~\/|\.\.?\/)/.test(clean.slice(tokStart, tokStart + 4))) {
+      return clean.slice(0, gapStart)
+    }
+
+    const quote = clean[tokStart]
+    const quoted = quote === '"' || quote === "'"
+    let quoteEnd = -1
+    if (quoted) {
+      cursor++
+      while (cursor < clean.length) {
+        const ch = clean[cursor++]
+        if (ch === quote) {
+          quoteEnd = cursor
+          break
+        }
+        if (quote === '"' && ch === '\\' && cursor < clean.length) cursor++
+      }
+    }
+    while (cursor < clean.length && !/\s/.test(clean[cursor])) cursor++
+    if (gapStart < tokStart && cursor === clean.length &&
+        (quoted ? quoteEnd === cursor : /\.(?:txt|md|prompt|json)$/i.test(clean.slice(tokStart)))) {
+      return clean.slice(0, gapStart)
+    }
+  }
+  return clean
 }
 
-const wrapperArgs = /^(codex|claude|mythos|carbon|agy-opus|agy-sonnet|gemini|opencode|aider|amp)\s+(write|readonly)(?:\s+(.*))?$/
+const wrapperArgs = /^(codex|claude|mythos|carbon|agy-opus|agy-sonnet|gemini|opencode|aider|amp)\s+(write|readonly)(?:\s+([\s\S]*))?$/
 const profileName = /^[A-Za-z0-9._-]+$/
 const optionValues = new Set([
   '-C', '--cd', '-s', '--sandbox', '-m', '--model', '--permission-mode', '--mode',
@@ -137,16 +162,6 @@ const optionValues = new Set([
   '--system-prompt', '--append-system-prompt', '--output-schema', '--json-schema',
   '--output-last-message', '-o', '--profile', '--add-dir', '--effort', '--max-turns'
 ])
-
-function isSafeModelName(model: string): boolean {
-  return !model.includes('\\') && (!model.includes('/') || /^[\w-][\w.-]*\/[\w-][\w.:[\]-]*$/.test(model))
-}
-
-export function sanitizeModel(raw: string): string | null {
-  const model = raw.trim().replace(/\s+/g, ' ')
-  const display = model.slice(0, 64)
-  return display && isSafeModelName(model) && isSafeModelName(display) ? display : null
-}
 
 function stripHomePrefix(workdir: string): { relative: string; isHomeRoot: boolean } {
   const path = workdir.normalize('NFC').replace(/[\\/]+/g, '/')
@@ -308,7 +323,8 @@ function inspect(command: string, paths: string[]): Job | 'managed' | 'session' 
 function parseDelegatedWorkersWithHints(psOutput: string, knownWorkspacePaths: string[], now = Date.now()) {
   const processes = new Map<number, PsRow>()
   for (const line of psOutput.split('\n')) {
-    const fields = /^\s*(\d+)\s+(\d+)\s+([0-9:-]+)\s+(.+?)\s*$/.exec(line)
+    const trimmedLine = line.trimEnd()
+    const fields = /^\s*(\d+)\s+(\d+)\s+([0-9:-]+)\s+(\S[\s\S]*)$/.exec(trimmedLine)
     if (!fields) continue
     const pid = Number(fields[1])
     const command = decodePsVis(fields[4]).normalize('NFC')
@@ -472,14 +488,36 @@ export function parseClaudeSettingsModel(jsonText: string): string | null {
   }
 }
 
-async function readConfigText(filePath: string, signal?: AbortSignal): Promise<string | null> {
+function sameFile(entry: Stats, opened: Stats): boolean {
+  return !entry.isSymbolicLink() && entry.isFile() && entry.dev === opened.dev && entry.ino === opened.ino
+}
+
+async function readConfigText(filePath: string, signal?: AbortSignal, options?: {
+  noFollow?: boolean
+  verifyEntry?: (fileInfo: Stats) => Promise<boolean>
+}): Promise<string | null> {
   signal?.throwIfAborted()
+  if (filePath.includes('\0')) return null
   let handle
   try {
-    handle = await open(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (options?.noFollow ? (constants.O_NOFOLLOW ?? 0) : 0)
+    handle = await open(filePath, flags)
     const info = await handle.stat()
     if (!info.isFile() || info.size > MAX_CONFIG_BYTES) return null
-    return await handle.readFile({ encoding: 'utf8', signal })
+    if (options?.verifyEntry) {
+      if (!(await options.verifyEntry(info))) return null
+    } else if (options?.noFollow && !constants.O_NOFOLLOW && !sameFile(await lstat(filePath), info)) return null
+
+    const buffer = Buffer.allocUnsafe(MAX_CONFIG_BYTES + 1)
+    let offset = 0
+    while (offset <= MAX_CONFIG_BYTES) {
+      signal?.throwIfAborted()
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, null)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    if (offset > MAX_CONFIG_BYTES) return null
+    return buffer.subarray(0, offset).toString('utf8')
   } catch {
     signal?.throwIfAborted()
     return null
@@ -488,8 +526,33 @@ async function readConfigText(filePath: string, signal?: AbortSignal): Promise<s
   }
 }
 
+async function readContainedProjectConfigText(projectDir: string, fileName: string, signal?: AbortSignal): Promise<string | null> {
+  signal?.throwIfAborted()
+  if (projectDir.includes('\0') || !fileName || /[/\\\0]/.test(fileName) || fileName.includes('..')) return null
+  try {
+    const realProjectDir = await realpath(projectDir)
+    const claudeDir = join(realProjectDir, '.claude')
+    const dirInfo = await lstat(claudeDir)
+    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return null
+    const realClaudeDir = await realpath(claudeDir)
+    if (realClaudeDir !== claudeDir) return null
+    const targetPath = join(realClaudeDir, fileName)
+    return readConfigText(targetPath, signal, {
+      noFollow: true,
+      async verifyEntry(fileInfo) {
+        const afterDir = await lstat(claudeDir)
+        if (afterDir.isSymbolicLink() || !afterDir.isDirectory() || afterDir.dev !== dirInfo.dev || afterDir.ino !== dirInfo.ino) return false
+        return sameFile(await lstat(targetPath), fileInfo)
+      }
+    })
+  } catch {
+    signal?.throwIfAborted()
+    return null
+  }
+}
+
 function resolveProjectDir(workdir: string | null): string | null {
-  if (!workdir) return null
+  if (!workdir || workdir.includes('\0')) return null
   if (workdir === '~' || workdir.startsWith('~/') || workdir.startsWith('~\\')) return join(homedir(), workdir.slice(2))
   return isAbsolute(workdir) ? workdir : null
 }
@@ -507,12 +570,12 @@ export async function resolveDefaultWorkerModels(workers: DelegatedWorker[], opt
   const claudeConfigDir = options?.claudeConfigDir ?? (process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'))
   const readText = options?.readText ?? (path => readConfigText(path, signal))
   const reads = new Map<string, Promise<string | null>>()
-  function read(path: string) {
+  function read(key: string, load = () => readText(key)) {
     signal?.throwIfAborted()
-    let pending = reads.get(path)
+    let pending = reads.get(key)
     if (!pending) {
-      pending = readText(path)
-      reads.set(path, pending)
+      pending = load()
+      reads.set(key, pending)
     }
     return pending
   }
@@ -534,10 +597,11 @@ export async function resolveDefaultWorkerModels(workers: DelegatedWorker[], opt
     }
     if (w.engine === 'claude') {
       const projectDir = resolveProjectDir(w.workdir)
-      const dirs = projectDir ? [join(projectDir, '.claude'), claudeConfigDir] : [claudeConfigDir]
-      for (const dir of dirs) {
+      for (const project of projectDir ? [projectDir, null] : [null]) {
         for (const name of ['settings.local.json', 'settings.json']) {
-          const text = await read(join(dir, name))
+          const text = project && !options?.readText
+            ? await read(project + '\0' + name, () => readContainedProjectConfigText(project, name, signal))
+            : await read(project ? join(project, '.claude', name) : join(claudeConfigDir, name))
           const model = text && parseClaudeSettingsModel(text)
           if (model) return model
         }
@@ -570,8 +634,11 @@ export function psEnvironment(baseEnv: NodeJS.ProcessEnv = process.env, platform
 export async function scanLocalDelegatedWorkers(knownWorkspacePaths: string[], signal?: AbortSignal): Promise<DelegatedWorker[]> {
   if (process.platform === 'win32') return []
   signal?.throwIfAborted()
+  const psArgs = typeof process.getuid === 'function'
+    ? ['-u', String(process.getuid()), '-o', 'pid=,ppid=,etime=,command=']
+    : ['-axo', 'pid=,ppid=,etime=,command=']
   const output = await new Promise<string>((resolve, reject) => {
-    execFile('ps', ['-axo', 'pid=,ppid=,etime=,command='], { timeout: 1500, maxBuffer: 2 * 1024 * 1024, signal, env: psEnvironment() },
+    execFile('ps', psArgs, { timeout: 1500, maxBuffer: 2 * 1024 * 1024, signal, env: psEnvironment() },
       (error, stdout) => error ? reject(error) : resolve(stdout))
   })
   signal?.throwIfAborted()

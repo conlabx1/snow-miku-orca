@@ -1,45 +1,92 @@
 import { normalizeHudOpacity, normalizeRosterHeight } from '../editor/sync.js';
+import {
+  EPOCH_MS_THRESHOLD, MOOD_LABEL, agentKey, collectRows, computeMood, emptyMessage, finite,
+  formatDelegatedDetailLabels, formatElapsedSince, listFrom, mergeDefined, mergeStatus,
+  modelLabel, normStatus, statusPatch, str, subtitleDetailText, workspaceIdOf
+} from './roster.js';
 
+/** @typedef {import('./roster.js').Fields} Fields */
+/** @typedef {import('./roster.js').RosterRow} RosterRow */
+/** @typedef {() => void} Cleanup */
+/** @typedef {GlobalEventHandlersEventMap & {visibilitychange: Event}} StageEvents */
+/** @typedef {import('../editor/sync.js').StagePrefs} StagePrefs */
+/**
+ * @typedef {object} RowNodes
+ * @property {RosterRow} row
+ * @property {HTMLElement} li
+ * @property {HTMLElement} main
+ * @property {HTMLElement} name
+ * @property {HTMLElement} status
+ * @property {'none' | 'text' | 'parts'} subtitleMode
+ * @property {Cleanup[]} cleanup
+ * @property {HTMLElement} [worker]
+ * @property {HTMLElement} [workspace]
+ * @property {HTMLElement} [elapsed]
+ * @property {HTMLElement} [subtitle]
+ * @property {HTMLElement} [modelChip]
+ * @property {HTMLElement} [taskText]
+ * @property {{el: HTMLElement, chips: HTMLElement[], jump?: HTMLButtonElement, cleanup: Cleanup[]} | null} [detail]
+ */
+/** @typedef {{items: Fields[], currentWorkspace?: Fields | null, degraded?: boolean}} Snapshot */
+
+/**
+ * @param {Window & {orca?: import('orca/frame').OrcaFrameApi}} window
+ * @param {Document} document
+ * @param {{initial: StagePrefs, nightIds: string[], dayId: string, setPrefs: (patch: Partial<StagePrefs>) => void,
+ *   deferAnimation?: boolean, maxRosterRatio?: number, defaultHudOpacity?: number, maxHudBlur?: number}} options
+ */
 export function mountStage(window, document, {
   initial, nightIds, dayId, setPrefs, deferAnimation = false, maxRosterRatio = 0.65,
   defaultHudOpacity = 85, maxHudBlur = 14
 }) {
   var INTENSITY = { light: [14, 4], normal: [28, 8], heavy: [46, 14] };
-  var MOOD_LABEL = { working: 'Working', waiting: 'Waiting', done: 'Done', idle: 'Idle' };
-  var STATUS_SET = ['working', 'waiting', 'blocked', 'done'];
-  var STATUS_RANK = { working: 0, waiting: 1, blocked: 1, done: 2 };
   var GLYPHS = ['❄', '❅', '♪', '♫'];
-  const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
 
   var orca = window.orca || null;
   var prefs = initial;
   var isDark = detectDark();
+  /** @type {Fields | null} */
   var context = null;
+  /** @type {Map<string, Fields>} */
   var agents = new Map();
+  /** @type {Map<string, Fields>} */
   var workerItems = new Map();
   var usingWorker = false;
+  /** @type {string | null} */
   var builtSnowKey = null;
   var syncTimer = 0;
   let disposed = false;
+  /** @type {Cleanup | null} */
   let dragCleanup = null;
+  /** @type {Cleanup[]} */
   const cleanups = [];
+  /** @type {Map<string, RowNodes>} */
   const rowNodes = new Map();
+  /** @type {Set<string>} */
   const expandedDelegated = new Set();
+  /** @type {HTMLElement | undefined} */
   let emptyRow;
+  /** @type {number | null} */
   let elapsedTimer = null;
+  /** @type {number | null} */
   let celebrateTimer = null;
   let lastMood = 'idle';
   let lastScope = prefs.rosterScope;
+  /** @type {number | null} */
   let sceneFrame = null;
+  /** @type {number | null} */
   let rafId = null;
   let parallaxEnabled = true;
   let settingsVersion = 0;
+  /** @type {number | null} */
   let pointerX = 0;
+  /** @type {number | null} */
   let pointerY = 0;
   const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   var pendingRefresh = false;
   var contextEpoch = 0;
   // Identity marks the latest read. Replay events received since that read began.
+  /** @type {Cleanup[] | null} */
   let pendingRoster = null;
   let replayingRoster = false;
   var expectedWsId = '';
@@ -47,10 +94,11 @@ export function mountStage(window, document, {
   var wasHidden = isHidden();
   var scenePainted = false;
 
-  var $ = function (id) { return document.getElementById(id); };
+  /** @param {string} id */
+  function $(id) { return /** @type {HTMLElement} */ (document.getElementById(id)); }
   var stage = $('stage');
   var hud = $('hud');
-  const opacityInput = $('hud-opacity');
+  const opacityInput = /** @type {HTMLInputElement} */ ($('hud-opacity'));
   const opacityValue = $('hud-opacity-value');
   const nightImages = nightIds.map($);
   const dayImage = $(dayId);
@@ -63,7 +111,7 @@ export function mountStage(window, document, {
   var nameEl = $('workspace-name');
   var branchEl = $('workspace-branch');
   var collapseBtn = $('hud-collapse');
-  const controlsToggleBtn = $('controls-toggle');
+  const controlsToggleBtn = /** @type {HTMLButtonElement} */ ($('controls-toggle'));
   var snowBtn = $('snow-toggle');
   var intensityBtns = document.querySelectorAll('[data-intensity]');
   var backdropBtns = document.querySelectorAll('[data-backdrop]');
@@ -75,23 +123,40 @@ export function mountStage(window, document, {
     try { return window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { return true; }
   }
 
+  /** @template T @param {() => T | Promise<T>} fn @returns {Promise<T | undefined>} */
   function safe(fn) {
     try {
       var r = fn();
-      if (r && typeof r.then === 'function') return r.catch(function () { return undefined; });
+      const promise = /** @type {Promise<T> | undefined} */ (r);
+      if (promise && typeof promise.then === 'function') return promise.catch(function () { return undefined; });
       return Promise.resolve(r);
     } catch (e) {
       return Promise.resolve(undefined);
     }
   }
 
+  /**
+   * @template {keyof StageEvents} K
+   * @param {EventTarget | null | undefined} target
+   * @param {K} event
+   * @param {(payload: StageEvents[K]) => void} handler
+   * @param {Cleanup[]} [cleanup]
+   */
   function listen(target, event, handler, cleanup = cleanups) {
     if (typeof target?.addEventListener !== 'function') return;
-    const listener = payload => { if (!disposed) handler(payload); };
+    /** @param {Event} payload */
+    const listener = payload => {
+      if (!disposed) handler(/** @type {StageEvents[K]} */ (payload));
+    };
     target.addEventListener(event, listener);
     cleanup.push(() => target.removeEventListener?.(event, listener));
   }
 
+  /**
+   * @template T
+   * @param {(callback: (payload: T) => void) => Cleanup | {dispose(): void} | undefined} register
+   * @param {(payload: T) => void} handler
+   */
   function subscribe(register, handler) {
     try {
       const subscription = register(payload => { if (!disposed) handler(payload); });
@@ -102,23 +167,31 @@ export function mountStage(window, document, {
     }
   }
 
+  /**
+   * @template {keyof import('orca/frame').FrameEvents} K
+   * @param {K} event
+   * @param {(payload: import('orca/frame').FrameEvents[K]) => void} handler
+   */
   function on(event, handler) {
     subscribe(callback => orca?.on?.(event, callback), handler);
   }
 
+  /** @param {'agents.list' | 'workspace.readContext'} method */
   function hostHas(method) {
     try { return !!(orca && orca.host && typeof orca.host.has === 'function' && orca.host.has(method)); } catch (e) { return false; }
   }
 
+  /** @param {'workspace.readContext'} method */
   function hostCall(method) {
     if (!hostHas(method)) return Promise.resolve(undefined);
-    return safe(function () { return orca.host.call(method, {}); });
+    return safe(function () { return orca?.host.call(method, {}); });
   }
 
   function hasWorkerBridge() {
     return !!(orca && orca.plugin && typeof orca.plugin.request === 'function');
   }
 
+  /** @param {number} seed */
   function rng(seed) {
     var s = seed >>> 0;
     return function () {
@@ -128,6 +201,7 @@ export function mountStage(window, document, {
   }
 
   function buildSnow() {
+    /** @type {StagePrefs['snowIntensity'] | 'off'} */
     var key = prefs.snowEnabled ? prefs.snowIntensity : 'off';
     if (key === builtSnowKey) return;
     builtSnowKey = key;
@@ -223,22 +297,17 @@ export function mountStage(window, document, {
     renderAgents();
   }
 
-  function str(v) {
-    return typeof v === 'string' && v.trim() ? v.trim() : '';
-  }
-
-  function finite(v) {
-    return typeof v === 'number' && isFinite(v);
-  }
-
+  /** @param {unknown} value */
   function clampRosterHeight(value) {
     return normalizeRosterHeight(value) ?? null;
   }
 
+  /** @param {unknown} value */
   function clampHudOpacity(value) {
     return normalizeHudOpacity(value) ?? null;
   }
 
+  /** @param {unknown} value */
   function applyHudOpacity(value) {
     const custom = clampHudOpacity(value);
     const effective = custom ?? defaultHudOpacity;
@@ -276,6 +345,7 @@ export function mountStage(window, document, {
     return finite(measured) && measured > 0 ? Math.round(measured) : 116;
   }
 
+  /** @param {unknown} height @param {number} [maxH] */
   function applyRosterHeight(height, maxH = maxRosterHeight()) {
     const h = clampRosterHeight(height);
     resizeHandle?.setAttribute('aria-valuemax', String(maxH));
@@ -295,6 +365,7 @@ export function mountStage(window, document, {
     return !resizeHandle || resizeHandle.getAttribute('aria-disabled') === 'true';
   }
 
+  /** @param {PointerEvent} event */
   function startRosterResize(event) {
     if (disposed || isResizeDisabled() || (event?.button !== undefined && event.button !== 0)) return;
     event?.preventDefault?.();
@@ -312,6 +383,7 @@ export function mountStage(window, document, {
     hud.classList.add('is-resizing');
     document.body.classList.add('is-resizing');
 
+    /** @param {boolean} save */
     function endDrag(save) {
       if (dragCleanup !== onCancel) return;
       dragCleanup = null;
@@ -330,9 +402,11 @@ export function mountStage(window, document, {
       else applyRosterHeight(prefs.rosterHeight);
     }
 
+    /** @param {PointerEvent} [e] */
     function matchesPointer(e) {
       return e?.pointerId === undefined || pointerId === undefined || e.pointerId === pointerId;
     }
+    /** @param {PointerEvent} e */
     function onMove(e) {
       if (dragCleanup !== onCancel || !matchesPointer(e)) return;
       if (disposed) return endDrag(false);
@@ -343,8 +417,11 @@ export function mountStage(window, document, {
       currentH = Math.max(48, Math.min(maxH, Math.round(startH + dy)));
       applyRosterHeight(currentH, maxH);
     }
+    /** @param {PointerEvent} e */
     function onUp(e) { if (matchesPointer(e)) endDrag(true); }
+    /** @param {PointerEvent} [e] */
     function onCancel(e) { if (matchesPointer(e)) endDrag(false); }
+    /** @param {PointerEvent} e */
     function onLostCapture(e) { if (matchesPointer(e)) endDrag(true); }
     function onBlur() { endDrag(false); }
     dragCleanup = onCancel;
@@ -355,6 +432,7 @@ export function mountStage(window, document, {
     resizeHandle?.addEventListener?.('lostpointercapture', onLostCapture);
   }
 
+  /** @param {KeyboardEvent} event */
   function resizeRosterByKey(event) {
     if (disposed || isResizeDisabled()) return;
     if (event.key === 'Home' || event.key === '0') {
@@ -370,15 +448,6 @@ export function mountStage(window, document, {
     }
   }
 
-  function compareText(a, b) {
-    return a < b ? -1 : a > b ? 1 : 0;
-  }
-
-  function workspaceIdOf(obj) {
-    if (!obj) return '';
-    return str(obj.worktreeId) || str(obj.workspaceId) || str(obj.id);
-  }
-
   function renderContext() {
     var c = context || {};
     var name = str(c.displayName) || str(c.name) || str(c.worktreeName) || str(c.repoName) || 'Snow Miku';
@@ -390,111 +459,14 @@ export function mountStage(window, document, {
     branchEl.hidden = !branch;
   }
 
-  function agentKey(a, fallbackIdx) {
-    if (!a) return '';
-    var primary = str(a.terminalId) || str(a.paneKey) || str(a.sessionId);
-    if (primary) return primary;
-    if (fallbackIdx !== undefined) {
-      return 'row:' + fallbackIdx + ':' + (str(a.title) || str(a.agent) || 'agent');
-    }
-    return '';
-  }
-
-  function normStatus(a) {
-    var s = str(a && (a.status || a.state)).toLowerCase();
-    if (STATUS_SET.indexOf(s) !== -1) return s;
-    if (s === 'running' || s === 'busy' || s === 'thinking') return 'working';
-    if (s === 'complete' || s === 'completed' || s === 'finished') return 'done';
-    if (s === 'needs-input' || s === 'permission' || s === 'awaiting-input') return 'waiting';
-    return '';
-  }
-
-  function shortFolderLabel(value) {
-    const parts = str(value).split(/[\\/]/);
-    if (parts.length > 2 || parts.some(part => !part || part === '.' || part === '..' || part.includes(':'))) return '';
-    if (/^(?:users|home|~)$/i.test(parts[0]) || /\.(?:md|txt|prompt|jsonl?)$/i.test(parts.at(-1))) return '';
-    return parts.join('/');
-  }
-
-  function isSafeModelName(model) {
-    // A model argument can be a local file. Only names and registry identifiers belong in the HUD.
-    return !model.includes('\\') && (!model.includes('/') || /^[\w-][\w.-]*\/[\w-][\w.:[\]-]*$/.test(model));
-  }
-
-  function modelLabel(model) {
-    if (!model) return '';
-    const clean = String(model).trim().replace(/\s+/g, ' ');
-    const display = clean.slice(0, 64);
-    return isSafeModelName(clean) && isSafeModelName(display) ? display : '';
-  }
-
-  function toRow(a, id) {
-    var status = normStatus(a);
-    if (!status) return null;
-    var taskTitle = str(a.taskTitle) || (a.task && typeof a.task === 'object' ? str(a.task.title) : '');
-    var isDelegated = a.isDelegated === true;
-    return {
-      id: id,
-      name: str(a.title) || str(a.name) || str(a.agentType) || str(a.agent) || 'Agent',
-      status: status,
-      taskTitle: taskTitle,
-      isWorker: a.isWorker === true || isDelegated || !!taskTitle,
-      isDelegated: isDelegated,
-      terminalId: str(a.terminalId),
-      workspaceId: str(a.workspaceId) || (a.isCurrentWorkspace !== false ? workspaceIdOf(context) : ''),
-      pid: a.pid,
-      workerModel: str(a.workerModel) || str(a.model) || str(a.modelId) || str(a.modelName),
-      workerSource: str(a.workerSource),
-      shortPath: shortFolderLabel(a.shortPath),
-      workerMode: str(a.workerMode),
-      isCurrentWorkspace: a.isCurrentWorkspace !== false,
-      workspaceName: str(a.workspaceName),
-      stateStartedAt: finite(a.stateStartedAt) ? a.stateStartedAt : 0,
-      sortTime: finite(a.stateStartedAt) ? a.stateStartedAt : finite(a.receivedAt) ? a.receivedAt : 0
-    };
-  }
-
-  function compareRows(a, b) {
-    return STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
-      Number(b.isCurrentWorkspace) - Number(a.isCurrentWorkspace) ||
-      Number(b.isWorker) - Number(a.isWorker) ||
-      b.sortTime - a.sortTime ||
-      compareText(a.name, b.name) ||
-      compareText(a.id, b.id);
-  }
-
-  function collectRows() {
-    var all = [];
-    var remoteActive = 0;
-    (usingWorker ? workerItems : agents).forEach(function (a, id) {
-      var row = a && typeof a === 'object' ? toRow(a, id) : null;
-      if (row) {
-        all.push(row);
-        if (!row.isCurrentWorkspace && row.status !== 'done') remoteActive += 1;
-      }
-    });
-    let rows = all;
-    if (prefs.rosterScope === 'here') rows = all.filter(r => r.isCurrentWorkspace);
-    if (prefs.rosterScope === 'workers') rows = all.filter(r => r.isWorker);
-    rows.sort(compareRows);
-    return { total: all.length, remoteActive: remoteActive, rows: rows };
-  }
-
-  function computeMood(rows) {
-    var seen = {};
-    rows.forEach(function (r) { seen[r.status] = true; });
-    if (seen.working) return 'working';
-    if (seen.waiting || seen.blocked) return 'waiting';
-    if (seen.done) return 'done';
-    return 'idle';
-  }
-
+  /** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} className */
   function element(tag, className) {
     const node = document.createElement(tag);
     node.className = className;
     return node;
   }
 
+  /** @param {HTMLElement} node @param {string} text */
   function label(node, text) {
     if (node.textContent !== text) {
       node.textContent = text;
@@ -502,6 +474,7 @@ export function mountStage(window, document, {
     }
   }
 
+  /** @param {HTMLElement} parent @param {Element[]} nodes */
   function reconcileChildren(parent, nodes) {
     if (nodes.length === parent.children.length && nodes.every((node, i) => node === parent.children[i])) return;
     const wanted = new Set(nodes);
@@ -523,7 +496,9 @@ export function mountStage(window, document, {
     }
   }
 
+  /** @param {RosterRow} r @returns {RowNodes} */
   function createRow(r) {
+    /** @type {RowNodes} */
     const rec = {
       row: r, li: element('li', 'agent-row'), main: element('div', 'agent-main'),
       name: element('span', 'agent-name'), status: element('span', 'pill'), subtitleMode: 'none', cleanup: []
@@ -536,8 +511,8 @@ export function mountStage(window, document, {
         else expandedDelegated.add(row.id);
         updateRow(rec, row, Date.now());
       } else if (hasWorkerBridge() && (row.terminalId || row.workspaceId)) {
-        safe(() => orca.plugin.request('roster.focus', {
-          terminalId: row.terminalId || undefined, workspaceId: row.workspaceId || undefined
+        safe(() => orca?.plugin.request('roster.focus', {
+          ...(row.terminalId && { terminalId: row.terminalId }), ...(row.workspaceId && { workspaceId: row.workspaceId })
         }));
       }
     };
@@ -552,19 +527,18 @@ export function mountStage(window, document, {
     return rec;
   }
 
+  /** @param {RowNodes} rec */
   function clearDetail(rec) {
     if (!rec.detail) return;
     for (const cleanup of rec.detail.cleanup) cleanup();
     rec.detail = null;
   }
 
+  /** @param {RowNodes} rec @param {RosterRow} r */
   function updateDetail(rec, r) {
     if (!rec.detail) rec.detail = { el: element('div', 'agent-detail'), chips: [], cleanup: [] };
     const detail = rec.detail;
-    const labels = [
-      finite(r.pid) && r.pid > 0 && 'PID ' + r.pid, modelLabel(r.workerModel),
-      r.workerMode && 'mode: ' + r.workerMode, r.workerSource && 'source: ' + r.workerSource, r.shortPath
-    ].filter(Boolean);
+    const labels = formatDelegatedDetailLabels(r);
     const nodes = labels.map((text, i) => {
       const chip = detail.chips[i] ||= element('span', 'detail-chip');
       label(chip, text);
@@ -578,7 +552,7 @@ export function mountStage(window, document, {
         listen(detail.jump, 'click', event => {
           event?.stopPropagation?.();
           if (!disposed && rec.row.workspaceId) {
-            safe(() => orca.plugin.request('roster.focus', { workspaceId: rec.row.workspaceId }));
+            safe(() => orca?.plugin.request('roster.focus', { workspaceId: rec.row.workspaceId }));
           }
         }, detail.cleanup);
       }
@@ -588,20 +562,7 @@ export function mountStage(window, document, {
     return detail.el;
   }
 
-  function formatElapsed(startedAt, now) {
-    const minutes = Math.max(0, Math.floor((now - startedAt) / 60_000));
-    if (minutes < 1) return '<1m';
-    return minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
-  }
-
-  function subtitleDetailText(r, now) {
-    if (r.isDelegated && r.stateStartedAt > EPOCH_MS_THRESHOLD) {
-      const elapsed = formatElapsed(r.stateStartedAt, now);
-      return r.workerMode ? r.workerMode + ' · ' + elapsed : elapsed;
-    }
-    return r.taskTitle;
-  }
-
+  /** @param {RowNodes} rec @param {number} now */
   function updateElapsed(rec, now) {
     const r = rec.row;
     if (r.stateStartedAt <= EPOCH_MS_THRESHOLD) return;
@@ -609,9 +570,10 @@ export function mountStage(window, document, {
       const text = subtitleDetailText(r, now);
       if (rec.subtitleMode === 'parts' && rec.taskText) label(rec.taskText, text);
       else if (rec.subtitle) label(rec.subtitle, text);
-    } else if (r.status !== 'done' && rec.elapsed) label(rec.elapsed, formatElapsed(r.stateStartedAt, now));
+    } else if (r.status !== 'done' && rec.elapsed) label(rec.elapsed, formatElapsedSince(r.stateStartedAt, now));
   }
 
+  /** @param {RowNodes} rec @param {RosterRow} r @param {number} now */
   function updateRow(rec, r, now) {
     rec.row = r;
     const actionable = r.isDelegated || Boolean(hasWorkerBridge() && (r.terminalId || r.workspaceId));
@@ -690,6 +652,7 @@ export function mountStage(window, document, {
     reconcileChildren(rec.li, children);
   }
 
+  /** @param {RowNodes} rec */
   function discardRow(rec) {
     clearDetail(rec);
     for (const cleanup of rec.cleanup) cleanup();
@@ -697,20 +660,12 @@ export function mountStage(window, document, {
     rowNodes.delete(rec.row.id);
   }
 
-  function emptyMessage(collected) {
-    if (agentsError) return 'Agent status unavailable.';
-    if (prefs.rosterScope === 'workers') return collected.total ? 'No workers running. Other agents are active.' : 'No active workers.';
-    if (prefs.rosterScope === 'here' && collected.total) return collected.remoteActive ?
-      'Quiet here. Active in other workspaces.' : 'Quiet here. Finished agents in other workspaces.';
-    return 'All quiet. No agents active.';
-  }
-
   function renderAgents() {
     if (disposed || replayingRoster) return;
     if (isHidden()) { pendingRefresh = true; return; }
     const scopeChanged = lastScope !== prefs.rosterScope;
     lastScope = prefs.rosterScope;
-    const collected = collectRows();
+    const collected = collectRows(usingWorker ? workerItems : agents, prefs.rosterScope, workspaceIdOf(context));
     const rows = collected.rows;
     const nodes = [];
     const liveIds = new Set();
@@ -727,10 +682,10 @@ export function mountStage(window, document, {
     }
     if (!rows.length) {
       emptyRow ||= element('li', 'agent-empty');
-      emptyRow.textContent = emptyMessage(collected);
+      emptyRow.textContent = emptyMessage(collected, prefs.rosterScope, agentsError);
       nodes.push(emptyRow);
     }
-    const focused = document.activeElement;
+    const focused = /** @type {HTMLElement | null} */ (document.activeElement);
     reconcileChildren(agentList, nodes);
     if (focused && document.activeElement !== focused && agentList.contains?.(focused)) {
       focused.focus?.({ preventScroll: true });
@@ -763,26 +718,21 @@ export function mountStage(window, document, {
       stage.classList.toggle('mood-' + m, m === mood);
     });
     if (!scopeChanged && lastMood === 'working' && mood === 'done') {
-      window.clearTimeout(celebrateTimer);
+      window.clearTimeout(celebrateTimer ?? undefined);
       stage.classList.add('is-celebrating');
       celebrateTimer = window.setTimeout(() => {
         celebrateTimer = null;
         if (!disposed) stage.classList.remove('is-celebrating');
       }, 2000);
     } else if (celebrateTimer !== null && (mood === 'working' || mood === 'waiting')) {
-      window.clearTimeout(celebrateTimer);
+      window.clearTimeout(celebrateTimer ?? undefined);
       celebrateTimer = null;
       stage.classList.remove('is-celebrating');
     }
     lastMood = mood;
   }
 
-  function listFrom(result) {
-    if (Array.isArray(result)) return result;
-    if (result && Array.isArray(result.agents)) return result.agents;
-    return [];
-  }
-
+  /** @param {Cleanup[]} updates */
   function replayRoster(updates) {
     // Reconcile the DOM once, after a stale read and the newer events form one roster.
     replayingRoster = true;
@@ -799,7 +749,7 @@ export function mountStage(window, document, {
       if (entry && Array.isArray(entry._wsCandidates) && entry._wsCandidates.length) {
         changed = true;
         var copy = Object.assign({}, entry);
-        var cands = copy._wsCandidates;
+        var cands = entry._wsCandidates;
         delete copy._wsCandidates;
         if (cands.indexOf(wsCurrent) !== -1) {
           copy.isCurrentWorkspace = true;
@@ -828,7 +778,9 @@ export function mountStage(window, document, {
     var reqEpoch = ++contextEpoch;
     return hostCall('workspace.readContext').then(function (r) {
       if (disposed || reqEpoch !== contextEpoch || r === undefined) return;
-      context = r && typeof r === 'object' ? (r.context && typeof r.context === 'object' ? r.context : r) : null;
+      const nested = r && typeof r === 'object' && 'context' in r ? r.context : null;
+      context = nested && typeof nested === 'object' ? /** @type {Fields} */ (nested) :
+        r && typeof r === 'object' ? r : null;
       expectedWsId = '';
       renderContext();
       reconcileContextAgents();
@@ -837,10 +789,11 @@ export function mountStage(window, document, {
 
   function pruneRemoteDone() {
     const cutoff = Date.now() - 30 * 60_000;
+    /** @type {[string, number][]} */
     const completed = [];
     for (const [id, a] of agents) {
       if (a.isCurrentWorkspace !== false || normStatus(a) !== 'done') continue;
-      const at = a.stateStartedAt || a.receivedAt || 0;
+      const at = Number(a.stateStartedAt || a.receivedAt || 0);
       if (at > EPOCH_MS_THRESHOLD && at < cutoff) agents.delete(id);
       else completed.push([id, at]);
     }
@@ -851,6 +804,7 @@ export function mountStage(window, document, {
   }
 
   function refreshAgents() {
+    /** @type {Cleanup[]} */
     const updates = [];
     pendingRoster = updates;
     if (!hostHas('agents.list')) {
@@ -862,7 +816,7 @@ export function mountStage(window, document, {
     var failed = false;
     var req;
     try {
-      req = Promise.resolve(orca.host.call('agents.list', {}));
+      req = Promise.resolve(orca?.host.call('agents.list', {}));
     } catch (e) {
       failed = true;
       req = Promise.resolve(undefined);
@@ -892,6 +846,7 @@ export function mountStage(window, document, {
     });
   }
 
+  /** @param {Fields | null | undefined} cw */
   function syncContextFrom(cw) {
     if (cw === null) {
       context = null;
@@ -900,6 +855,7 @@ export function mountStage(window, document, {
       return;
     }
     if (!cw || typeof cw !== 'object') return;
+    /** @type {Fields} */
     var next = {};
     if (str(cw.workspaceId)) next.workspaceId = str(cw.workspaceId);
     if (str(cw.displayName)) next.displayName = str(cw.displayName);
@@ -909,6 +865,7 @@ export function mountStage(window, document, {
     renderContext();
   }
 
+  /** @param {Snapshot} snap @param {Cleanup[]} [updates] */
   function acceptSnapshot(snap, updates) {
     usingWorker = true;
     agents.clear();
@@ -930,10 +887,12 @@ export function mountStage(window, document, {
     renderAgents();
   }
 
+  /** @param {unknown} snap @returns {snap is Snapshot} */
   function validSnapshot(snap) {
-    return !!(snap && Array.isArray(snap.items));
+    return !!(snap && typeof snap === 'object' && 'items' in snap && Array.isArray(snap.items));
   }
 
+  /** @param {unknown} snap */
   function applyWorkerSnapshot(snap) {
     if (!validSnapshot(snap)) return;
     var snapWs = snap.currentWorkspace && workspaceIdOf(snap.currentWorkspace);
@@ -950,9 +909,10 @@ export function mountStage(window, document, {
   }
 
   function requestSnapshot() {
+    /** @type {Cleanup[]} */
     const updates = [];
     pendingRoster = updates;
-    return safe(function () { return orca.plugin.request('roster.snapshot'); }).then(function (snap) {
+    return safe(function () { return orca?.plugin.request('roster.snapshot'); }).then(function (snap) {
       if (disposed || pendingRoster !== updates) return;
       pendingRoster = null;
       if (validSnapshot(snap)) {
@@ -990,7 +950,7 @@ export function mountStage(window, document, {
 
   function paintParallax() {
     rafId = null;
-    if (!motionAllowed() || pointerX === null) return;
+    if (!motionAllowed() || pointerX === null || pointerY === null) return;
     const rect = stage.getBoundingClientRect?.();
     if (!rect || !(rect.width > 0 && rect.height > 0)) return;
     const x = Math.max(-0.5, Math.min(0.5, (pointerX - rect.left) / rect.width - 0.5));
@@ -1000,6 +960,7 @@ export function mountStage(window, document, {
     stage.classList.add('has-parallax');
   }
 
+  /** @param {PointerEvent} event */
   function pointerMove(event) {
     if (!motionAllowed() || !finite(event?.clientX) || !finite(event.clientY)) return;
     pointerX = event.clientX;
@@ -1009,6 +970,7 @@ export function mountStage(window, document, {
     else paintParallax();
   }
 
+  /** @param {{key?: string}} [event] */
   function readParallaxSetting(event) {
     if (event?.key && event.key !== 'parallaxEnabled') return;
     const version = ++settingsVersion;
@@ -1040,7 +1002,7 @@ export function mountStage(window, document, {
     if (hidden) {
       wasHidden = true;
       resetParallax();
-      window.clearInterval?.(elapsedTimer);
+      window.clearInterval?.(elapsedTimer ?? undefined);
       elapsedTimer = null;
       if (syncTimer) pendingRefresh = true;
       window.clearTimeout(syncTimer);
@@ -1061,20 +1023,13 @@ export function mountStage(window, document, {
     }
   }
 
-  function mergeDefined(prev, next) {
-    var out = Object.assign({}, prev || {});
-    Object.keys(next || {}).forEach(function (key) {
-      if (next[key] !== undefined) out[key] = next[key];
-    });
-    return out;
-  }
-
+  /** @param {Fields} payload */
   function onWorkspaceChanged(payload) {
     var prevWs = workspaceIdOf(context);
     contextEpoch += 1;
     pendingRoster = null;
     if (payload && Object.prototype.hasOwnProperty.call(payload, 'context')) {
-      context = payload.context && typeof payload.context === 'object' ? payload.context : null;
+      context = payload.context && typeof payload.context === 'object' ? /** @type {Fields} */ (payload.context) : null;
       renderContext();
     }
     var nextWs = workspaceIdOf(context);
@@ -1091,6 +1046,7 @@ export function mountStage(window, document, {
     else refreshAgents();
   }
 
+  /** @param {Fields} payload */
   function onWorkspaceRemoved(payload) {
     var ids = [
       str(payload && payload.workspaceListId),
@@ -1119,6 +1075,7 @@ export function mountStage(window, document, {
     }
   }
 
+  /** @param {Fields} a @param {string} k @param {string} remoteWs */
   function findWorkerItem(a, k, remoteWs) {
     var tid = str(a && a.terminalId);
     var sid = str(a && a.sessionId);
@@ -1142,46 +1099,16 @@ export function mountStage(window, document, {
     return found;
   }
 
+  /** @param {string} k */
   function inContextTerminals(k) {
     return !!(context && Array.isArray(context.terminals) && context.terminals.some(function (t) {
       return t && t.id === k;
     }));
   }
 
-  function statusPatch(a) {
-    var status = normStatus(a);
-    var task = a.task && typeof a.task === 'object' ? a.task : undefined;
-    const start = finite(a.stateStartedAt) ? a.stateStartedAt :
-      normStatus(a.mainAgent) === status ? a.mainAgent?.stateStartedAt : undefined;
-    return {
-      terminalId: str(a.terminalId) || undefined,
-      paneKey: str(a.paneKey) || undefined,
-      sessionId: str(a.sessionId) || undefined,
-      title: str(a.title) || undefined,
-      agent: str(a.agent) || undefined,
-      model: str(a.model) || str(a.modelId) || str(a.modelName) || str(a.mainAgent?.model) || undefined,
-      state: status || undefined,
-      status: status || undefined,
-      stateStartedAt: finite(start) ? start : undefined,
-      receivedAt: finite(a.receivedAt) ? a.receivedAt : undefined,
-      isWorker: typeof a.isWorker === 'boolean' ? a.isWorker : undefined,
-      task: task,
-      taskTitle: str(a.taskTitle) || str(task?.title) || undefined
-    };
-  }
-
-  function mergeStatus(previous, patch) {
-    const next = mergeDefined(previous, patch);
-    // Synthetic timestamps only determine legacy sort order. A real start belongs to one state.
-    if (previous?.stateStartedAt > EPOCH_MS_THRESHOLD && patch.state &&
-        patch.state !== normStatus(previous) && patch.stateStartedAt === undefined) {
-      delete next.stateStartedAt;
-    }
-    return next;
-  }
-
+  /** @param {Fields} payload */
   function onAgentStatus(payload) {
-    var a = payload && (payload.agent && typeof payload.agent === 'object' ? payload.agent : payload);
+    var a = payload && (payload.agent && typeof payload.agent === 'object' ? /** @type {Fields} */ (payload.agent) : payload);
     var k = agentKey(a);
     if (!k) return;
     if (pendingRoster && pendingRoster.length < 100) pendingRoster.push(() => onAgentStatus(payload));
@@ -1196,6 +1123,7 @@ export function mountStage(window, document, {
         if (!known && !inContextTerminals(k)) return;
       }
     }
+    /** @type {Fields} */
     var patch = statusPatch(a);
     patch.isCurrentWorkspace = !remoteWs;
     patch.workspaceId = remoteWs || wsCurrent || undefined;
@@ -1226,6 +1154,7 @@ export function mountStage(window, document, {
     if (!isKnown && !remoteWs) scheduleAgentSync();
   }
 
+  /** @param {Fields} payload */
   function onTheme(payload) {
     var scheme = payload && payload.colorScheme;
     isDark = scheme === 'dark' ? true : scheme === 'light' ? false : detectDark();
@@ -1265,19 +1194,19 @@ export function mountStage(window, document, {
   });
   listen(resizeHandle, 'keydown', resizeRosterByKey);
   intensityBtns.forEach(function (b) {
-    listen(b, 'click', function () { setPrefs({ snowIntensity: b.getAttribute('data-intensity'), snowEnabled: true }); });
+    listen(b, 'click', function () { setPrefs({ snowIntensity: /** @type {StagePrefs['snowIntensity']} */ (b.getAttribute('data-intensity')), snowEnabled: true }); });
   });
   backdropBtns.forEach(function (b) {
-    listen(b, 'click', function () { setPrefs({ scene: b.getAttribute('data-backdrop') }); });
+    listen(b, 'click', function () { setPrefs({ scene: /** @type {StagePrefs['scene']} */ (b.getAttribute('data-backdrop')) }); });
   });
   scopeBtns.forEach(function (b) {
-    listen(b, 'click', function () { setPrefs({ rosterScope: b.getAttribute('data-scope') }); });
+    listen(b, 'click', function () { setPrefs({ rosterScope: /** @type {StagePrefs['rosterScope']} */ (b.getAttribute('data-scope')) }); });
   });
 
   resetParallax();
   listen(stage, 'pointermove', pointerMove);
   listen(stage, 'pointerleave', resetParallax);
-  listen(motionQuery, 'change', () => { if (motionQuery.matches) resetParallax(); });
+  listen(motionQuery, 'change', () => { if (motionQuery?.matches) resetParallax(); });
   subscribe(callback => orca?.settings?.onDidChange?.(callback), readParallaxSetting);
   readParallaxSetting();
   listen(document, 'visibilitychange', syncVisibility);
@@ -1296,6 +1225,7 @@ export function mountStage(window, document, {
   else refreshAll();
 
   return {
+    /** @param {StagePrefs} next */
     replace(next) {
       if (disposed) return;
       const changedScope = prefs.rosterScope !== next.rosterScope;
@@ -1311,8 +1241,8 @@ export function mountStage(window, document, {
       dragCleanup?.();
       disposed = true;
       window.clearTimeout(syncTimer);
-      window.clearTimeout(celebrateTimer);
-      window.clearInterval?.(elapsedTimer);
+      window.clearTimeout(celebrateTimer ?? undefined);
+      window.clearInterval?.(elapsedTimer ?? undefined);
       if (sceneFrame !== null) window.cancelAnimationFrame?.(sceneFrame);
       resetParallax();
       stage.classList.remove('is-celebrating');

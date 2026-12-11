@@ -2,6 +2,12 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.9
+
+The stage and worker share roster status, model labels and elapsed time through `shared/roster.js`. Project model settings are read only from regular files inside the project's own `.claude` directory. The reader rejects a symbolic link at the directory or settings file and skips files larger than 256 KiB. User configuration files may be symbolic links when they resolve to regular files within the same size limit.
+
+`npm test` runs the roster, repository, editor and worker suites together. The sidebar tests check fade timing and day/night luminance across palette changes. `npm run verify` checks JavaScript and TypeScript in strict mode, runs the tests and, when installed locally, runs Orca's plugin checks. GitHub Actions runs the type check and tests on pushes to main and on pull requests.
+
 ## Changes in v0.4.8
 
 The right sidebar and the `.snowmiku` Main Stage show the active model in a pill directly below each delegated CLI worker when the model is available. The roster reads CLI model flags, including those on child processes of `agy-opus` and `agy-sonnet` wrappers. For Codex it recognizes `-c model=...` and resolves `--profile` and `config.toml` settings. For Claude it checks project and user `settings*.json` files. Orca agents also show a model pill when the host supplies `model`, `modelId` or `modelName`.
@@ -136,12 +142,14 @@ In Settings, Snow Miku exposes Desktop Notifications, Completion Notification Th
 
 ## Testing
 
+Use Node.js 24. From the repository root, run:
+
 ```sh
-node --test tests/validate-plugin.test.mjs
-orca plugin test . --json
+npm ci --ignore-scripts
+npm run verify
 ```
 
-The Node suite checks the manifest, theme contrast, image dimensions and sizes, frame security, document normalization, and the roster and animation behavior of both views. The Orca test harness also runs `worker/index.test.ts` and `editor/sync.test.ts`, including document saves, conflicts with outside edits, malformed JSON, and session disposal. To inspect the registered contributions, run `orca plugin inspect . --json`.
+Run `npm run typecheck` or `npm test` individually to investigate a failure. Both work from a fresh checkout with the committed Host API declarations and Node test adapter. Local verification also runs `orca plugin validate`, `orca plugin check` and `orca plugin test` when the CLI is on PATH. Use `npm run verify -- --skip-orca` to run only the checks used by CI.
 
 ## Artwork Notice
 

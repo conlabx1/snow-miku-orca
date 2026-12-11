@@ -87,7 +87,7 @@ function relativeLuminance(hex) {
   const n = Number.parseInt(hex.slice(1), 16)
   const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
     const s = c / 255
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
   })
   return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
 }
@@ -172,8 +172,15 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.8')
-  assert.equal(readJson('package.json').scripts?.test, 'node --test tests/validate-plugin.test.mjs')
+  assert.equal(manifest.version, '0.4.9')
+  const { scripts } = readJson('package.json')
+  assert.equal(scripts.typecheck, 'tsc --noEmit')
+  assert.equal(scripts.verify, 'node scripts/verify.mjs')
+  const [node, preload, loader, runner, ...suites] = scripts.test.trim().split(/\s+/)
+  assert.deepEqual([node, preload, loader, runner], ['node', '--import', './tests/support/orca-testing-loader.mjs', '--test'])
+  assert.deepEqual(suites.sort(), [
+    'editor/sync.test.ts', 'tests/roster.test.mjs', 'tests/validate-plugin.test.mjs', 'worker/index.test.ts'
+  ])
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
     ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed']
@@ -526,18 +533,49 @@ test('panel and editor styles bound the roster during and after resizing', () =>
   assert.ok(declarations(narrowCss, '#hud.has-custom-height').includes('max-height:72vh'))
 })
 
-test('sidebar cross-fade reveals the incoming portrait immediately and hides the outgoing portrait after 900ms', () => {
+function transitionTimes(css, selector, property) {
+  const declaration = declarations(css, selector).findLast(entry => entry.startsWith('transition:'))
+  assert.ok(declaration, 'Missing transition for ' + selector)
+  // Commas in timing functions do not separate transitions.
+  const transitions = declaration.slice('transition:'.length).replace(/\([^()]*\)/g, '()').split(',')
+  const tokens = transitions.map(entry => entry.trim().split(/\s+/)).findLast(parts => parts.includes(property))
+  assert.ok(tokens, 'Missing ' + property + ' transition for ' + selector)
+  const times = tokens.flatMap(token => {
+    const match = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(ms|s)$/i.exec(token)
+    return match ? [Number(match[1]) * (match[2].toLowerCase() === 's' ? 1000 : 1)] : []
+  })
+  return { duration: times[0] ?? 0, delay: times[1] ?? 0 }
+}
+
+test('sidebar reveals the incoming portrait immediately and hides the outgoing portrait after its fade', () => {
   const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
-  const hiding = css.match(/^#stage\.is-animated \.backdrop\s*\{([^}]+)\}/m)
-  const revealing = css.match(/^#stage\.is-animated \.backdrop\.is-visible\s*\{([^}]+)\}/m)
-  assert.match(hiding?.[1] ?? '', /transition:\s*opacity 900ms ease,\s*visibility 0s linear 900ms\s*;/)
-  assert.match(revealing?.[1] ?? '', /transition:\s*opacity 900ms ease,\s*visibility 0s\s*;/)
+  for (const visible of [false, true]) {
+    const selector = '#stage.is-animated .backdrop' + (visible ? '.is-visible' : '')
+    const opacity = transitionTimes(css, selector, 'opacity')
+    const visibility = transitionTimes(css, selector, 'visibility')
+    assert.ok(opacity.duration > 0, selector)
+    if (visible) {
+      assert.equal(visibility.delay, 0, selector)
+    } else {
+      assert.ok(visibility.delay > 0, selector)
+      const tolerance = Number.EPSILON * Math.max(visibility.delay, opacity.duration)
+      assert.ok(Math.abs(visibility.delay - opacity.duration) <= tolerance, selector)
+    }
+  }
 })
 
 test('sidebar places a self-contained celestial sky beneath the portrait and selects it by scene', () => {
   const html = fs.readFileSync(path.join(ROOT, 'panel/index.html'), 'utf8')
   const css = fs.readFileSync(path.join(ROOT, 'panel/panel.css'), 'utf8')
-  assert.match(css, /#stage\.scene-night\s*\{[^}]*--zenith:\s*#0e1b33;/)
+  const [nightLum, dayLum] = ['night', 'day'].map(scene => {
+    const rule = declarations(css, '#stage.scene-' + scene)
+    const hex = rule.findLast(entry => entry.startsWith('--zenith:'))?.slice('--zenith:'.length)
+    assert.match(hex ?? '', /^#(?:[\da-f]{3}|[\da-f]{6})$/i, scene + ' zenith color')
+    return relativeLuminance(hex.length === 4 ? hex.replace(/[\da-f]/gi, '$&$&') : hex)
+  })
+  assert.ok(nightLum < 0.15)
+  assert.ok(dayLum > 0.5)
+  assert.ok(dayLum > nightLum)
   const stage = html.match(/<main\b[^>]*\bid="stage"[^>]*>([\s\S]*?)<\/main>/)?.[1]
   const sky = stage?.match(/<svg\b[^>]*\bid="celestial-backdrop"[^>]*>[\s\S]*?<\/svg>/)
   assert.ok(sky, 'Expected an inline celestial backdrop inside the stage')
@@ -616,7 +654,8 @@ test('icon theme maps only to existing safe SVG files', () => {
 })
 
 test('both frames and the worker avoid network and markup injection, and both frames support motion pauses', () => {
-  const scripts = ['worker/index.ts', 'worker/delegated.ts', 'editor/sync.js', ...filesUnder('shared').filter((rel) => rel.endsWith('.js'))]
+  const scripts = ['worker/index.ts', 'worker/delegated.ts', 'editor/sync.js',
+    ...['shared', 'scripts', 'tests'].flatMap(filesUnder).filter(rel => /\.(?:m?js|ts)$/.test(rel))]
   const files = [...scripts]
   for (const dir of ['panel', 'editor']) {
     const markup = path.join(dir, 'index.html')
@@ -641,7 +680,7 @@ test('both frames and the worker avoid network and markup injection, and both fr
       assert.ok(fs.existsSync(path.join(ROOT, dir, ref)), `Missing ${dir} resource ${ref}`)
     }
   }
-  files.push('tests/validate-plugin.test.mjs', 'editor/sync.test.ts', 'worker/index.test.ts')
+  files.push('editor/sync.test.ts', 'worker/index.test.ts')
   const forbiddenApis = new RegExp('\\b(' + [
     'ev' + 'al', 'Func' + 'tion', 'XMLHttp' + 'Request', 'Web' + 'Socket', 'fe' + 'tch', 'send' + 'Beacon'
   ].join('|') + ')\\b')
@@ -2982,10 +3021,35 @@ test('delegated display paths omit home directories and usernames', () => {
 })
 
 test('unquoted wrapper directories exclude trailing quoted prompt text', () => {
-  for (const prompt of ['"secret prompt text"', "'inspect /fixture/input'"]) {
+  for (const prompt of ['"secret prompt text"', "'inspect /fixture/input'", String.raw`"use \"name\" and \\ /fixture/input"`,
+    'TASK.PROMPT', './input other', '"../prompt" other', '~/input other']) {
     const [worker] = parseDelegatedWorkers('107 1 00:01 run-worker.sh codex write /work/app ' + prompt, [])
     assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], ['/work/app', 'app', 'work/app'])
   }
+  for (const suffix of ['"part with /spaces" folder', '"unterminated /part', '"part"suffix', 'notes.md folder']) {
+    const workdir = '/work/app ' + suffix
+    const [worker] = parseDelegatedWorkers('107 1 00:01 run-worker.sh codex write ' + workdir, [])
+    assert.equal(worker.workdir, workdir)
+  }
+})
+
+test('delegated process lines and wrapper directories handle long whitespace runs promptly', () => {
+  const padding = ' '.repeat(50_000)
+  const spaced = '/a/b' + padding + 'folder'
+  const ps = [
+    '108 1 00:01 codex exec --cd /a/b' + padding,
+    '109 1 00:01 run-worker.sh codex write /tmp/work' + padding,
+    '110 1 00:01 run-worker.sh codex write ' + spaced + ' notes.md',
+    '111 1 00:01' + padding,
+    '112 1 00:05 bash /x/run-worker.sh codex write ' + padding + 'aM-bM^@M-(b'
+  ].join('\n')
+  const start = performance.now()
+  const workers = parseDelegatedWorkers(ps, [])
+  const elapsed = performance.now() - start
+  assert.deepEqual(workers.map(w => [w.pid, w.workdir]), [
+    [108, '/a/b'], [109, '/tmp/work'], [110, spaced], [112, 'a\u2028b']
+  ])
+  assert.ok(elapsed < 200, 'Whitespace parsing took ' + elapsed + ' ms')
 })
 
 test('delegated wrapper accepts its supported engines and rejects unknown engines or modes', () => {
@@ -3326,19 +3390,105 @@ test('default config reader checks and reads the same handle within the byte lim
   const handlePrototype = Object.getPrototypeOf(sample)
   await sample.close()
   const stats = t.mock.method(handlePrototype, 'stat')
-  const reads = t.mock.method(handlePrototype, 'readFile')
+  const reads = t.mock.method(handlePrototype, 'read')
   assert.equal((await resolveDefaultWorkerModels(workers, options))[0].model, 'bounded')
   assert.equal(stats.mock.callCount(), 1)
-  assert.equal(reads.mock.callCount(), 1)
+  const boundedReads = reads.mock.callCount()
+  assert.ok(boundedReads >= 1)
   const checkedHandle = stats.mock.calls[0].this
-  assert.equal(reads.mock.calls[0].this, checkedHandle)
+  assert.ok(reads.mock.calls.every(call => call.this === checkedHandle))
   assert.equal(checkedHandle.fd, -1)
   fs.appendFileSync(file, 'x')
   assert.equal((await resolveDefaultWorkerModels(workers, options))[0].model, null)
   assert.equal(stats.mock.callCount(), 2)
-  assert.equal(reads.mock.callCount(), 1)
+  assert.equal(reads.mock.callCount(), boundedReads)
   assert.equal(stats.mock.calls[1].this.fd, -1)
   await assert.rejects(resolveDefaultWorkerModels(workers, { ...options, signal: AbortSignal.abort() }), { name: 'AbortError' })
+})
+
+function modelConfigFixture(t, engine) {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'snow-miku-settings-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const projectDir = path.join(root, 'project')
+  const projectSettings = path.join(projectDir, '.claude')
+  const userDir = path.join(root, 'user')
+  fs.mkdirSync(projectDir)
+  fs.mkdirSync(userDir)
+  const command = engine === 'codex' ? 'codex exec' : 'claude -p task'
+  const [worker] = parseDelegatedWorkers('1 0 00:01 ' + command, [])
+  async function model(workdir = projectDir) {
+    const [resolved] = await resolveDefaultWorkerModels([{ ...worker, workdir }], {
+      codexHome: userDir, claudeConfigDir: userDir
+    })
+    return resolved.model
+  }
+  return { root, projectDir, projectSettings, userDir, model }
+}
+
+test('external project settings accept a regular bounded file and reject oversized text and NUL paths', async t => {
+  const { projectDir, projectSettings, model } = modelConfigFixture(t, 'claude')
+  fs.mkdirSync(projectSettings)
+  const file = path.join(projectSettings, 'settings.local.json')
+  const text = JSON.stringify({ model: 'project-default' }).padEnd(256 * 1024, ' ')
+  fs.writeFileSync(file, text)
+  assert.equal(await model(), 'project-default')
+  assert.equal(await model(projectDir + '\0suffix'), null)
+  fs.appendFileSync(file, ' ')
+  assert.equal(await model(), null)
+})
+
+test('external project settings skip a linked file', { skip: process.platform === 'win32' }, async t => {
+  const { root, projectSettings, model } = modelConfigFixture(t, 'claude')
+  fs.mkdirSync(projectSettings)
+  const outside = path.join(root, 'outside.json')
+  fs.writeFileSync(outside, '{"model":"outside"}')
+  fs.symlinkSync(outside, path.join(projectSettings, 'settings.local.json'))
+  assert.equal(await model(), null)
+})
+
+test('config size is checked again when the regular file grows during a read', async t => {
+  const { projectSettings, model } = modelConfigFixture(t, 'claude')
+  fs.mkdirSync(projectSettings)
+  const file = path.join(projectSettings, 'settings.json')
+  fs.writeFileSync(file, '{"model":"bounded"}'.padEnd(256 * 1024, ' '))
+  const sample = await fs.promises.open(file, 'r')
+  const prototype = Object.getPrototypeOf(sample)
+  await sample.close()
+  const read = prototype.read
+  const stats = t.mock.method(prototype, 'stat')
+  let totalRead = 0
+  const reads = t.mock.method(prototype, 'read', async function (buffer, offset, length, position) {
+    if (offset === 0) fs.appendFileSync(file, ' '.repeat(4096))
+    const result = await read.call(this, buffer, offset, Math.min(length, 64 * 1024), position)
+    totalRead += result.bytesRead
+    return result
+  })
+  assert.equal(await model(), null)
+  assert.equal(stats.mock.callCount(), 1)
+  assert.ok(reads.mock.callCount() >= 1)
+  const checkedHandle = stats.mock.calls[0].this
+  assert.ok(reads.mock.calls.every(call => call.this === checkedHandle))
+  assert.equal(checkedHandle.fd, -1)
+  assert.equal(totalRead, 256 * 1024 + 1)
+})
+
+test('external project settings skip a linked settings directory', { skip: process.platform === 'win32' }, async t => {
+  const { root, projectSettings, model } = modelConfigFixture(t, 'claude')
+  const outside = path.join(root, 'outside')
+  fs.mkdirSync(outside)
+  fs.writeFileSync(path.join(outside, 'settings.json'), '{"model":"outside"}')
+  fs.symlinkSync(outside, projectSettings, 'dir')
+  assert.equal(await model(), null)
+})
+
+test('user model settings accept a link to a bounded regular config file', { skip: process.platform === 'win32' }, async t => {
+  const { root, userDir, model } = modelConfigFixture(t, 'codex')
+  const outside = path.join(root, 'outside.toml')
+  fs.writeFileSync(outside, 'model = "outside"')
+  fs.symlinkSync(outside, path.join(userDir, 'config.toml'))
+  assert.equal(await model(), 'outside')
+  fs.appendFileSync(outside, ' '.repeat(256 * 1024))
+  assert.equal(await model(), null)
 })
 
 test('default config reader handles a writerless FIFO on POSIX and a regular file on Windows', t => {
@@ -3376,7 +3526,11 @@ test('local scan carries child profile and ignore flags onto wrapper rows', asyn
   fs.writeFileSync(path.join(dir, 'fast.config.toml'), 'model = "profile-file"')
   fs.writeFileSync(path.join(dir, 'settings.json'), '{"model":"user"}')
   fs.writeFileSync(path.join(dir, 'ps'), [
-    '#!/bin/sh', "printf '%s\\n' \\",
+    '#!/bin/sh',
+    typeof process.getuid === 'function'
+      ? `[ "$#" = 4 ] && [ "$1" = -u ] && [ "$2" = ${process.getuid()} ] && [ "$3" = -o ] && [ "$4" = pid=,ppid=,etime=,command= ] || exit 1`
+      : '[ "$#" = 2 ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,etime=,command= ] || exit 1',
+    "printf '%s\\n' \\",
     "  '11 10 00:01 codex -p fast exec' \\",
     "  '10 0 00:02 run-worker.sh codex write' \\",
     "  '20 0 00:02 run-worker.sh codex readonly' \\",
@@ -3699,6 +3853,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.9'))
   assert.ok(readme.includes('## Changes in v0.4.8'))
   assert.ok(readme.includes('## Changes in v0.4.7'))
   assert.ok(readme.includes('## Changes in v0.4.6'))
@@ -3730,13 +3885,14 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
 
   const forbiddenVendorTerms = [
     new RegExp('Anthro' + 'pic|Open' + 'AI', 'i'),
-    /(?:generated (?:by|with)|powered by|co-authored-by:)\s*(?:claude|codex|chatgpt|gemini|copilot)\b/i
+    new RegExp('co-authored' + '-by', 'i'),
+    /(?:generated (?:by|with)|powered by)\s*(?:claude|codex|chatgpt|gemini|copilot)\b/i
   ]
 
   const filesToCheck = [
-    'README.md', 'LICENSE', 'LICENSE-ASSETS.md', 'orca-plugin.json', 'package.json',
-    ...['panel', 'editor', 'shared', 'worker', 'tests', 'themes', 'terminal', 'icons'].flatMap(filesUnder)
-      .filter((rel) => /\.(?:html|css|js|mjs|ts|json|md|snowmiku|svg)$/i.test(rel))
+    'README.md', 'LICENSE', 'LICENSE-ASSETS.md', 'orca-plugin.json', 'package.json', 'package-lock.json', 'tsconfig.json',
+    ...['panel', 'editor', 'shared', 'worker', 'tests', 'themes', 'terminal', 'icons', 'scripts', 'types', '.github'].flatMap(filesUnder)
+      .filter((rel) => /\.(?:html|css|js|mjs|ts|json|md|snowmiku|svg|ya?ml)$/i.test(rel))
   ]
   const boldRe = new RegExp('\\*\\*')
   const dashRe = new RegExp('[\\u2013\\u2014]')
@@ -3744,7 +3900,8 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
 
   for (const rel of filesToCheck) {
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8')
-    assert.doesNotMatch(content, boldRe, `Bold markdown forbidden in ${rel}`)
+    const prose = /\.(?:m?js|ts)$/.test(rel) ? content.replace(/\/\*\*(?=\s)/g, '/*') : content
+    assert.doesNotMatch(prose, boldRe, `Bold markdown forbidden in ${rel}`)
     assert.doesNotMatch(content, dashRe, `Em/en-dash forbidden in ${rel}`)
     for (const pattern of forbiddenVendorTerms) {
       assert.doesNotMatch(content, pattern, `Unexpected vendor attribution in ${rel}`)

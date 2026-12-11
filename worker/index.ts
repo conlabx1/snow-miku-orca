@@ -1,12 +1,12 @@
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import type { HostCallOptions, HostParams, HostResult, JsonValue } from 'orca/host'
-import { formatElapsed, sanitizeModel, scanLocalDelegatedWorkers, type DelegatedScanner, type DelegatedWorker } from './delegated.ts'
+import { EPOCH_MS_THRESHOLD, STATUS_RANK, compareText, formatElapsed, normalizeState, sanitizeModel, trimmed, type Status } from '../shared/roster.js'
+import { scanLocalDelegatedWorkers, type DelegatedScanner, type DelegatedWorker } from './delegated.ts'
 
 const MAX_WORKSPACES = 16
 const CONCURRENCY = 4
 const events = ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed'] as const
 const workspacePriority = { working: 0, permission: 1, active: 2, done: 3, inactive: 4 }
-const statePriority = { working: 0, waiting: 1, blocked: 1, done: 2 }
 const prefsKey = 'snow-miku-stage-prefs'
 const defaultSettings = {
   notificationsEnabled: true, notifyMinSeconds: 30, statusBarEnabled: true, parallaxEnabled: true
@@ -28,7 +28,7 @@ type RawAgent = HostResult<'agents.list'>['agents'][number] & {
   dispatched?: boolean
   parentSessionId?: string
 }
-type State = keyof typeof statePriority
+type State = Status
 type Item = NonNullable<ReturnType<typeof normalizeAgent>> & {
   model?: string | null
   isDelegated?: boolean
@@ -79,18 +79,6 @@ export function setIdlePollIntervalMs(ms?: number | null): void {
 
 function effectiveIdlePollMs(): number {
   return idlePollIntervalMs ?? (pollIntervalMs === 3000 ? 10000 : pollIntervalMs)
-}
-
-function trimmed(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value.trim() : null
-}
-
-function normalizeModel(raw: unknown): string | null {
-  return typeof raw === 'string' ? sanitizeModel(raw) : null
-}
-
-function compareText(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0
 }
 
 function supportsMinor(orca: OrcaWorkerApi, minor: number): boolean {
@@ -187,25 +175,6 @@ async function listAgents(orca: OrcaWorkerApi, target: Target, options?: HostCal
   return (await orca.host.call('agents.list', {}, options)).agents
 }
 
-function normalizeState(value: unknown): State | null {
-  switch (trimmed(value)?.toLowerCase()) {
-    case 'working':
-    case 'running':
-    case 'busy':
-    case 'thinking': return 'working'
-    case 'blocked': return 'blocked'
-    case 'waiting':
-    case 'needs-input':
-    case 'permission':
-    case 'awaiting-input': return 'waiting'
-    case 'done':
-    case 'complete':
-    case 'completed':
-    case 'finished': return 'done'
-    default: return null
-  }
-}
-
 function normalizeAgent(raw: RawAgent, index: number, ws: Target) {
   const state = normalizeState(raw?.state)
   if (!state) return null
@@ -214,7 +183,7 @@ function normalizeAgent(raw: RawAgent, index: number, ws: Target) {
   const agent = trimmed(raw.agent)
   const title = trimmed(raw.title)
   const taskTitle = trimmed(raw.task?.title)
-  const model = normalizeModel(raw.model) ?? normalizeModel(raw.modelId) ?? normalizeModel(raw.modelName)
+  const model = sanitizeModel(raw.model) ?? sanitizeModel(raw.modelId) ?? sanitizeModel(raw.modelName)
   const workspaceId = trimmed(ws.id)
   const rowId = terminalId ?? sessionId ?? `row:${index}:${agent ?? title ?? 'agent'}`
   const isWorker = Boolean(taskTitle || raw.isWorker || raw.dispatched || raw.parentSessionId ||
@@ -231,7 +200,7 @@ function normalizeAgent(raw: RawAgent, index: number, ws: Target) {
 }
 
 function compareItems(a: Item, b: Item): number {
-  return statePriority[a.state] - statePriority[b.state] ||
+  return STATUS_RANK[a.state] - STATUS_RANK[b.state] ||
     Number(b.isCurrentWorkspace) - Number(a.isCurrentWorkspace) ||
     Number(b.isWorker) - Number(a.isWorker) ||
     b.stateStartedAt - a.stateStartedAt ||
@@ -444,7 +413,7 @@ function syncNotifications(orca: OrcaWorkerApi, state: WorkerState, snapshot: Sn
     }
     const finished = item ? item.state === 'done' : prev.isDelegated
     if (!enabled || prev.state !== 'working' || !finished) continue
-    const startMs = prev.stateStartedAt > 1_000_000_000_000 && prev.stateStartedAt <= now
+    const startMs = prev.stateStartedAt > EPOCH_MS_THRESHOLD && prev.stateStartedAt <= now
       ? prev.stateStartedAt : prev.seenAt
     const durationSec = Math.max(0, Math.floor((now - startMs) / 1000))
     if (durationSec >= state.settings.notifyMinSeconds && takeCooldown(`done:${id}`)) {

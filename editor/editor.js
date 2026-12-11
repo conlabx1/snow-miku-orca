@@ -2,27 +2,37 @@ import { DEFAULT_STAGE_DOC, normalizeStageDoc, startStageSession } from './sync.
 import { mountStage } from '../shared/stage.js'
 import { connectStoredPrefs } from '../shared/storage.js'
 
+/** @typedef {import('./sync.js').StageDoc} StageDoc */
+/** @typedef {import('orca/host').Disposable} Disposable */
+/** @typedef {HTMLInputElement | HTMLButtonElement} Control */
+
+/** @param {Window} window @param {Document} document */
 export async function mountEditor(window, document) {
   const orca = window.orca
-  const note = document.getElementById('stage-note')
-  const title = document.getElementById('stage-title')
-  const titleInput = document.getElementById('stage-title-input')
+  const note = /** @type {HTMLInputElement} */ (document.getElementById('stage-note'))
+  const title = /** @type {HTMLElement} */ (document.getElementById('stage-title'))
+  const titleInput = /** @type {HTMLInputElement} */ (document.getElementById('stage-title-input'))
   const resizeHandle = document.getElementById('roster-resize')
-  const feedback = document.getElementById('stage-feedback')
-  const controls = [
+  const feedback = /** @type {HTMLElement} */ (document.getElementById('stage-feedback'))
+  const controls = /** @type {Control[]} */ ([
     note, titleInput, document.getElementById('snow-toggle'), document.getElementById('hud-collapse'),
     document.getElementById('controls-toggle'), document.getElementById('hud-opacity'),
     ...document.querySelectorAll('[data-intensity]'), ...document.querySelectorAll('[data-backdrop]'),
     ...document.querySelectorAll('[data-scope]')
-  ]
+  ])
+  /** @type {import('orca/frame').EditorSession<StageDoc> | undefined} */
   let session
+  /** @type {import('../shared/storage.js').PrefsConnection<StageDoc> | undefined} */
   let storedPrefs
   let closed = false
   let currentTitle = DEFAULT_STAGE_DOC.title
   let editingTitle = false
   let isReadOnly = Boolean(orca?.document)
+  /** @type {Disposable | undefined} */
   let replaced
+  /** @type {Disposable | undefined} */
   let metadata
+  /** @type {Array<() => void>} */
   const listeners = []
 
   const stage = mountStage(window, document, {
@@ -35,12 +45,14 @@ export async function mountEditor(window, document) {
     setPrefs: change
   })
 
+  /** @param {string} message */
   function showError(message) {
     if (closed) return
     feedback.textContent = message
     feedback.hidden = false
   }
 
+  /** @param {boolean} readOnly */
   function setReadOnly(readOnly) {
     isReadOnly = readOnly
     if (isReadOnly) {
@@ -70,6 +82,7 @@ export async function mountEditor(window, document) {
     }
   }
 
+  /** @param {StageDoc} value */
   function replace(value) {
     if (closed) return
     currentTitle = value.title
@@ -80,6 +93,7 @@ export async function mountEditor(window, document) {
     stage.replace(value)
   }
 
+  /** @param {Partial<StageDoc>} patch */
   function change(patch) {
     if (closed || isReadOnly) return
     if (session && !session.readOnly) {
@@ -101,6 +115,7 @@ export async function mountEditor(window, document) {
     titleInput.select?.()
   }
 
+  /** @param {boolean} commit */
   function finishTitle(commit) {
     if (!editingTitle) return
     editingTitle = false
@@ -110,9 +125,16 @@ export async function mountEditor(window, document) {
     title.hidden = false
   }
 
+  /**
+   * @template {keyof WindowEventMap} K
+   * @param {EventTarget} target
+   * @param {K} type
+   * @param {(event: WindowEventMap[K]) => void} handler
+   */
   function listen(target, type, handler) {
-    target.addEventListener(type, handler)
-    listeners.push(() => target.removeEventListener?.(type, handler))
+    const listener = /** @type {EventListener} */ (handler)
+    target.addEventListener(type, listener)
+    listeners.push(() => target.removeEventListener?.(type, listener))
   }
   listen(title, 'click', startTitle)
   listen(title, 'keydown', event => {
@@ -136,7 +158,7 @@ export async function mountEditor(window, document) {
     storedPrefs?.dispose()
     replaced?.dispose()
     metadata?.dispose()
-    if (session) void session.flush().catch(() => {}).finally(() => session.dispose())
+    if (session) void session.flush().catch(() => {}).finally(() => session?.dispose())
   })
   setReadOnly(isReadOnly)
   replace(DEFAULT_STAGE_DOC)
@@ -149,15 +171,17 @@ export async function mountEditor(window, document) {
   }
 
   try {
-    session = await startStageSession(orca.document)
+    const opened = await startStageSession(orca.document)
+    session = opened
     if (closed) {
       session.dispose()
       return
     }
+    /** @param {StageDoc} value */
     const renderDocument = value => {
       if (closed) return
       replace(value)
-      setReadOnly(session.readOnly)
+      setReadOnly(opened.readOnly)
     }
     renderDocument(session.value)
     replaced = session.onReplace(renderDocument)

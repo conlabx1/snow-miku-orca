@@ -2,6 +2,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/validate-plugin.test.mjs"
+    "typecheck": "tsc --noEmit",
+    "test": "node --import ./tests/support/orca-testing-loader.mjs --test tests/roster.test.mjs tests/validate-plugin.test.mjs editor/sync.test.ts worker/index.test.ts",
+    "verify": "node scripts/verify.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2"
   }
 }

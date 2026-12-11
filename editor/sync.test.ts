@@ -20,6 +20,7 @@ test('a save flushes the latest normalized text document', async () => {
   try {
     const session = await startStageSession(host.orca.document)
     session.change({ ...session.value, title: ' draft ' })
+    // @ts-expect-error Exercise the runtime fallback for a scene outside the declared options.
     session.change({ ...session.value, title: ' Winter ', note: 'x'.repeat(241), snowEnabled: false, scene: 'invalid' })
     await host.flush()
     const expected = { ...DEFAULT_STAGE_DOC, title: 'Winter', note: 'x'.repeat(240), snowEnabled: false, extra: 'keep' }
