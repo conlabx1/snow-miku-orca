@@ -255,5 +255,11 @@
         "foreground": "#d1c5ff"
       }
     }
-  ]
+  ],
+  "background": {
+    "path": "editor/assets/main-night-wide.webp",
+    "opacity": 0.55,
+    "size": "cover",
+    "position": "right"
+  }
 }

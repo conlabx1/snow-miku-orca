@@ -255,5 +255,11 @@
         "foreground": "#5b4c99"
       }
     }
-  ]
+  ],
+  "background": {
+    "path": "editor/assets/main-day-portrait.webp",
+    "opacity": 0.9,
+    "size": "contain",
+    "position": "right"
+  }
 }

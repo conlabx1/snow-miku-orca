@@ -2,6 +2,12 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.10
+
+All four app themes now declare artwork using Orca's native `background` setting. Dark and Aurora use `editor/assets/main-night-wide.webp`. High Contrast uses the same artwork at lower opacity. Light anchors `editor/assets/main-day-portrait.webp` to the right.
+
+To reveal the artwork behind terminals and agent chat panes in the same split group, lower `Settings -> Terminal -> Window -> Background opacity` below `1.0`. We recommend `0.65` to `0.85`. Orca keeps sidebars, file editors, and chat panes in separate split groups opaque.
+
 ## Changes in v0.4.9
 
 The stage and worker share roster status, model labels and elapsed time through `shared/roster.js`. Project model settings are read only from regular files inside the project's own `.claude` directory. The reader rejects a symbolic link at the directory or settings file and skips files larger than 256 KiB. User configuration files may be symbolic links when they resolve to regular files within the same size limit.
@@ -100,6 +106,8 @@ Light app and terminal with the earlier day panel:
 ## Included Contributions
 
 ### App Themes (4)
+
+Each theme bundles native `background` artwork that becomes visible when `Settings -> Terminal -> Window -> Background opacity` is below `1.0`.
 
 - Snow Miku Dark (`snow-miku-dark`) pairs glacier sapphire surfaces (`#12283a`) with bright mint focus highlights (`#45e0d4`) and ice-white text.
 - Snow Miku Light (`snow-miku-light`): crisp frost sky surfaces (`#ebf5fa`, `#f4fafd`) paired with deep sea-ice navy text and teal accents
