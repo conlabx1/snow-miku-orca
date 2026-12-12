@@ -172,7 +172,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.10')
+  assert.equal(manifest.version, '0.4.11')
   const { scripts } = readJson('package.json')
   assert.equal(scripts.typecheck, 'tsc --noEmit')
   assert.equal(scripts.verify, 'node scripts/verify.mjs')
@@ -3060,6 +3060,55 @@ test('unquoted wrapper directories exclude trailing quoted prompt text', () => {
   }
 })
 
+test('descendant CLI directories narrow ambiguous wrapper labels in either process order', () => {
+  for (const workdir of ['/work/app', '/work/app/']) {
+    const lines = [
+      '101 1 00:03 run-worker.sh codex write ' + workdir + ' fix the login bug',
+      '102 101 00:02 codex exec -C /work/app fix the login bug'
+    ]
+    for (const order of [lines, [...lines].reverse()]) {
+      const [worker, ...rest] = parseDelegatedWorkers(order.join('\n'), [])
+      assert.deepEqual(rest, [])
+      assert.equal(worker.source, 'wrapper')
+      assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], ['/work/app', 'app', 'work/app'])
+      assert.equal('ambiguousWorkdir' in worker, false)
+    }
+  }
+})
+
+test('ambiguous wrappers use the longest matching descendant directory in either process order', () => {
+  for (const [shorter, longer] of [['/work', '/work/app'], ['/work/app', '/work/app suite']]) {
+    const lines = [
+      '101 1 00:04 run-worker.sh codex write ' + longer + ' fix the login bug',
+      '102 101 00:03 codex exec -C ' + shorter + ' fix',
+      '103 101 00:02 /bin/sh /tools/launch.sh',
+      '104 103 00:01 codex exec --cd "' + longer + '" fix'
+    ]
+    for (const order of [lines, [...lines].reverse()]) {
+      const [worker, ...rest] = parseDelegatedWorkers(order.join('\n'), [])
+      assert.deepEqual(rest, [])
+      assert.equal(worker.workdir, longer)
+      assert.equal(worker.folderName, path.basename(longer))
+      assert.equal(worker.shortPath, longer.slice(1))
+    }
+  }
+})
+
+test('descendant directories leave sibling prefixes and unambiguous wrapper paths intact', () => {
+  for (const [tail, directory, expected] of [
+    ['/work/app2 fix', '/work/app', '/work/app2 fix'],
+    ['/work/app /dev/null', '/work/app/sub', '/work/app'],
+    ['/work/app suite /dev/null', '/work/app', '/work/app suite']
+  ]) {
+    const [worker] = parseDelegatedWorkers([
+      '101 1 00:03 run-worker.sh codex write ' + tail,
+      '102 101 00:02 codex exec -C ' + directory
+    ].join('\n'), [])
+    assert.equal(worker.workdir, expected)
+    assert.equal('ambiguousWorkdir' in worker, false)
+  }
+})
+
 test('delegated process lines and wrapper directories handle long whitespace runs promptly', () => {
   const padding = ' '.repeat(50_000)
   const spaced = '/a/b' + padding + 'folder'
@@ -3880,6 +3929,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.11'))
   assert.ok(readme.includes('## Changes in v0.4.10'))
   assert.ok(readme.includes('Settings -> Terminal -> Window -> Background opacity'))
   assert.ok(readme.includes('## Changes in v0.4.9'))
@@ -3895,9 +3945,17 @@ test('README, docs, and plugin files follow formatting and attribution rules', (
   assert.match(readme, /^## Changes in v0\.4\.0$[\s\S]*^## Changes in v0\.3\.6$/m)
   const installation = readme.split('## Installation\n')[1]?.split('\n## ')[0]
   assert.ok(installation)
+  assert.ok(installation.includes('trusted-worker'))
   for (const capability of ['agent:read', 'workspace:read', 'workspace:write', 'notifications:show', 'storage:own', 'settings:own']) {
     assert.ok(installation.includes(capability), capability)
   }
+  for (const engine of ['gemini', 'opencode', 'aider', 'amp']) {
+    assert.ok(readme.includes('`' + engine + '`'), engine)
+  }
+  const replacingArtwork = readme.split('## Replacing Artwork with ComfyUI or Local Assets\n')[1]?.split('\n## ')[0]
+  assert.ok(replacingArtwork)
+  assert.match(replacingArtwork, /^npm test$/m)
+  assert.ok(!replacingArtwork.includes('node --test tests/validate-plugin.test.mjs'))
   assert.ok(readme.includes('LICENSE-ASSETS.md'))
   assert.ok(readme.includes(artworkLicenseUrl))
   assert.ok(readme.includes('#worker-badge'))

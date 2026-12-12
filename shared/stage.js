@@ -42,7 +42,8 @@ export function mountStage(window, document, {
   var INTENSITY = { light: [14, 4], normal: [28, 8], heavy: [46, 14] };
   var GLYPHS = ['❄', '❅', '♪', '♫'];
 
-  var orca = window.orca || null;
+  /** @type {import('orca/frame').OrcaFrameApi | null} */
+  const orca = window.orca || null;
   var prefs = initial;
   var isDark = detectDark();
   /** @type {Fields | null} */

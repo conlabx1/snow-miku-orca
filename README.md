@@ -2,6 +2,14 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.11
+
+Updated JSDoc in `shared/stage.js` and `tests/support/orca-testing-shim.mjs` for strict type checking with TypeScript 6 and 7.
+
+When `ps` leaves the boundary between an unquoted `run-worker.sh` directory and the prompt unclear, the roster uses the longest matching directory supplied by a descendant headless CLI via `-C` or `--cd`. The sidebar section now lists the wrapper arguments and supported engines.
+
+The testing instructions use `npm test` for all four suites. Screenshot captions identify previews from an earlier release. The installation guide explains how `trusted-worker` execution and Orca Host API `capabilities` govern access.
+
 ## Changes in v0.4.10
 
 All four app themes now declare artwork using Orca's native `background` setting. Dark and Aurora use `editor/assets/main-night-wide.webp`. High Contrast uses the same artwork at lower opacity. Light anchors `editor/assets/main-day-portrait.webp` to the right.
@@ -60,7 +68,7 @@ Sidebar scene switches now reveal the incoming portrait immediately while cross-
 
 ## Changes in v0.3.5
 
-`package.json` defines `scripts.test` as `node --test tests/validate-plugin.test.mjs`. Run `npm test` for the standalone validation suite and `orca plugin test` for the plugin tests.
+Added `scripts.test` in `package.json` for `tests/validate-plugin.test.mjs` alongside `orca plugin test`. Starting in v0.4.9, `npm test` runs all four test suites together.
 
 ## Changes in v0.3.4
 
@@ -91,9 +99,11 @@ orca plugin dev watch . --json
 
 A trusted worker (`worker/index.ts`) collects the roster for both the sidebar and the Main Stage. The plugin requests `agent:read`, `workspace:read`, `workspace:write`, `notifications:show`, `storage:own`, and `settings:own`. Orca's document session handles edits to the open stage file. If Orca returns `approval_required` (exit code 3) when enabling or loading the plugin, review its capabilities in Settings or use the `--approve <fingerprint>` command printed by Orca.
 
+Orca's `capabilities` list governs only access to Orca Host APIs. It defines no separate process or filesystem capability. The manifest's `"execution": "trusted-worker"` setting authorizes the worker to scan local processes with `ps` and read user and project configuration files for model names.
+
 ## Screenshots
 
-These screenshots show the sidebar and palettes from an earlier release. The current sidebar shows Miku alone, and the center editor shows Miku with a baby orca.
+These screenshots show the sidebar and palettes from an earlier release. Newer releases add redesigned solo portraits in the sidebar, native app theme background artwork, a HUD opacity slider, a toggle for the stage controls and badges showing the running models. The center editor shows Miku with a baby orca.
 
 Dark app and terminal with the earlier night panel:
 
@@ -135,7 +145,9 @@ Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network reque
 - The inline SVG `#celestial-backdrop` fills the upper sky with a frosted moon halo and stars at night, or sunbeams and cirrus clouds by day. Three aurora ribbons cascade toward Miku's crown. `Auto` follows the Orca theme, and `Night` or `Day` selects a scene manually.
 - Snowfall includes frost crystals and mint musical notes (`♪` / `♫`). Choose `Light`, `Normal` or `Heavy`, or turn snow off.
 - Dispatched Orca workers show a `worker` label and their task title. Click an agent row or activate it with Enter or Space to focus its terminal or workspace. Delegated rows expand to show available process details and a workspace button. Amber marks write access and ice blue marks readonly access.
-- On macOS and Linux, the trusted worker checks the local process list for `run-worker.sh`, `codex exec`, `claude -p`, and `agy -p`, using the active and idle intervals above. A wrapper and its CLI subprocess appear as one row. Only roster metadata reaches the frames. Windows shows the Orca roster without local process detection.
+- On macOS and Linux, the trusted worker checks the local process list at the active and idle intervals above. It detects direct headless CLIs (`codex exec`, `claude -p`, `agy -p`) and `run-worker.sh <engine> <write|readonly> <workdir> <prompt_file>` invocations. A wrapper and its CLI subprocesses appear as one row. Only roster metadata reaches the frames. Windows shows the Orca roster without local process detection.
+  - Supported wrapper engines are `codex`, `claude`, `mythos`, `carbon`, `agy-opus`, `agy-sonnet`, `gemini`, `opencode`, `aider` and `amp`.
+  - Pass a prompt file path or quote the prompt to keep prompt words out of folder labels for unknown workspaces. For an unquoted prompt, the roster automatically narrows an ambiguous label when a descendant `codex exec` supplies a matching directory with `-C` or `--cd`.
 - Rows are sorted by urgency (`working`, then `waiting` or `blocked`, then `done`), with current workspace rows and workers first
 - `All` includes Orca agents from up to 16 prioritized workspaces and all detected local CLI workers. `Here` shows the current workspace, including CLI workers with no reported working directory. `Workers` includes dispatched and delegated workers across workspaces.
 - Both headers show active and total rows for the selected scope, which also determines the stage mood (`Idle`, `Working`, `Waiting`, or `Done`). The worker badge (`#worker-badge`) shows how many workers are active, for example `3W`. Hover to see how many are delegated. The badge disappears when there are no active workers.
@@ -182,12 +194,12 @@ Keep the bundled filenames, dimensions, and formats when replacing images. The c
 5. `editor/assets/main-night-wide.webp` is a 1600x1000 WebP. Keep the characters on the right so the HUD can occupy the upper left.
 6. `editor/assets/main-night-portrait.webp` and `editor/assets/main-day-portrait.webp` are 896x1200 WebP scenes, framed for a split view. Each of the three editor backdrops can be up to 350 KB.
 
-After replacing any image, run the validation suite to confirm dimensions, file sizes, and manifest integrity:
+After replacing any image, run these checks to confirm dimensions, file sizes, and manifest integrity.
 
 ```sh
 orca plugin validate . --json
 orca plugin check . --json
-node --test tests/validate-plugin.test.mjs
+npm test
 ```
 
 ## License

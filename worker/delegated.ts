@@ -24,7 +24,12 @@ export type DelegatedWorker = {
 export type DelegatedScanner = (knownWorkspacePaths: string[], signal?: AbortSignal) =>
   Promise<DelegatedWorker[]> | DelegatedWorker[]
 
-type WorkerHints = { profile: string | null; ignoreUserConfig: boolean; hasExplicitModel: boolean }
+type WorkerHints = {
+  profile: string | null
+  ignoreUserConfig: boolean
+  hasExplicitModel: boolean
+  ambiguousWorkdir?: boolean
+}
 type Job = Pick<DelegatedWorker, 'engine' | 'mode' | 'workdir' | 'source' | 'model'> & WorkerHints
 type PsRow = { pid: number; ppid: number; etime: string; command: string }
 
@@ -116,19 +121,19 @@ function knownCliDirectory(text: string, start: number, paths: string[]) {
   return { end: suffix.end, value: path + suffix.value }
 }
 
-function wrapperDirectory(tail: string, paths: string[]): string | null {
+function wrapperDirectory(tail: string, paths: string[]): { workdir: string | null; ambiguous: boolean } {
   const clean = tail.trimEnd()
-  if (!clean) return null
-  if (/^["']/.test(clean)) return word(clean).value || null
+  if (!clean) return { workdir: null, ambiguous: false }
+  if (/^["']/.test(clean)) return { workdir: word(clean).value || null, ambiguous: false }
   const known = knownPath(clean, paths)
-  if (known) return known
+  if (known) return { workdir: known, ambiguous: false }
   let cursor = 0
   while (cursor < clean.length) {
     const gapStart = cursor
     while (cursor < clean.length && /\s/.test(clean[cursor])) cursor++
     const tokStart = cursor
     if (gapStart < tokStart && /^["']?(?:\/|~\/|\.\.?\/)/.test(clean.slice(tokStart, tokStart + 4))) {
-      return clean.slice(0, gapStart)
+      return { workdir: clean.slice(0, gapStart), ambiguous: false }
     }
 
     const quote = clean[tokStart]
@@ -148,10 +153,18 @@ function wrapperDirectory(tail: string, paths: string[]): string | null {
     while (cursor < clean.length && !/\s/.test(clean[cursor])) cursor++
     if (gapStart < tokStart && cursor === clean.length &&
         (quoted ? quoteEnd === cursor : /\.(?:txt|md|prompt|json)$/i.test(clean.slice(tokStart)))) {
-      return clean.slice(0, gapStart)
+      return { workdir: clean.slice(0, gapStart), ambiguous: false }
     }
   }
-  return clean
+  return { workdir: clean, ambiguous: /\s/.test(clean) }
+}
+
+function matchesWorkdirPrefix(fullWorkdir: string, candidateWorkdir: string): string | null {
+  const prefix = candidateWorkdir.replace(/\/+$/, '') || '/'
+  if (!fullWorkdir.startsWith(prefix)) return null
+  let idx = prefix.length
+  while (idx < fullWorkdir.length && fullWorkdir[idx] === '/') idx++
+  return idx < fullWorkdir.length && /\s/.test(fullWorkdir[idx]) ? prefix : null
 }
 
 const wrapperArgs = /^(codex|claude|mythos|carbon|agy-opus|agy-sonnet|gemini|opencode|aider|amp)\s+(write|readonly)(?:\s+([\s\S]*))?$/
@@ -176,6 +189,12 @@ function formatShortPath(workdir: string | null): string | null {
   const { relative, isHomeRoot } = stripHomePrefix(workdir)
   if (isHomeRoot) return null
   return relative.split('/').filter(Boolean).slice(-2).join('/') || null
+}
+
+function workdirLabels(workdir: string | null): { folderName: string | null; shortPath: string | null } {
+  const folderName = workdir && !stripHomePrefix(workdir).isHomeRoot
+    ? basename(workdir.replace(/\\/g, '/')) || null : null
+  return { folderName, shortPath: formatShortPath(workdir) }
 }
 
 function parseCli(engine: string, args: string, paths: string[]): Job | null {
@@ -263,7 +282,7 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
   if (engine === 'agy' && model.includes('carbon')) engine = 'carbon'
   return {
     engine, mode, workdir, source: 'cli', model: modelDisplay,
-    profile: codexProfile, ignoreUserConfig, hasExplicitModel: Boolean(effectiveRaw.trim())
+    profile: codexProfile, ignoreUserConfig, hasExplicitModel: Boolean(effectiveRaw.trim()), ambiguousWorkdir: false
   }
 }
 
@@ -309,10 +328,10 @@ function inspect(command: string, paths: string[]): Job | 'managed' | 'session' 
     if (program === 'node' || program === 'bun') return null
     const parts = wrapperArgs.exec(args)
     if (!parts) return null
+    const { workdir, ambiguous } = wrapperDirectory(parts[3] ?? '', paths)
     return {
-      engine: parts[1], mode: parts[2] as Job['mode'],
-      workdir: wrapperDirectory(parts[3] ?? '', paths), source: 'wrapper', model: null,
-      profile: null, ignoreUserConfig: false, hasExplicitModel: false
+      engine: parts[1], mode: parts[2] as Job['mode'], workdir, source: 'wrapper', model: null,
+      profile: null, ignoreUserConfig: false, hasExplicitModel: false, ambiguousWorkdir: ambiguous
     }
   }
   const cli = name === 'codex.js' ? 'codex' : name
@@ -340,20 +359,19 @@ function parseDelegatedWorkersWithHints(psOutput: string, knownWorkspacePaths: s
     if (job === 'managed') managed.add(row.pid)
     else if (job === 'session') interactive.add(row.pid)
     else if (job) {
-      const { profile, ignoreUserConfig, hasExplicitModel, ...fields } = job
-      candidateHints.set(row.pid, { profile, ignoreUserConfig, hasExplicitModel })
+      const { profile, ignoreUserConfig, hasExplicitModel, ambiguousWorkdir, ...fields } = job
+      candidateHints.set(row.pid, { profile, ignoreUserConfig, hasExplicitModel, ambiguousWorkdir })
       const elapsedSec = parseEtime(row.etime)
-      const folderName = job.workdir && !stripHomePrefix(job.workdir).isHomeRoot
-        ? basename(job.workdir.replace(/\\/g, '/')) : null
       candidates.set(row.pid, {
-        id: `delegated:${row.pid}`, pid: row.pid, ...fields, folderName,
-        model: job.model ?? null, shortPath: formatShortPath(job.workdir),
+        id: `delegated:${row.pid}`, pid: row.pid, ...fields, ...workdirLabels(job.workdir),
+        model: job.model ?? null,
         elapsedSec, startedAt: now - elapsedSec * 1000
       })
     }
   }
   const roots = new Map<number, DelegatedWorker>()
   const hints = new Map<number, WorkerHints>()
+  const narrowedWorkdirs = new Map<number, string>()
   for (const candidate of candidates.values()) {
     let root: DelegatedWorker | undefined
     let belowManagedSession: DelegatedWorker | undefined
@@ -384,6 +402,16 @@ function parseDelegatedWorkersWithHints(psOutput: string, knownWorkspacePaths: s
     const existing = roots.get(root.pid) ?? { ...root }
     const rootHint = hints.get(root.pid) ?? { ...candidateHints.get(root.pid)! }
     if (existing.source === 'wrapper') {
+      if (rootHint.ambiguousWorkdir && candidate.source === 'cli' && root.workdir && candidate.workdir) {
+        const prefix = matchesWorkdirPrefix(root.workdir, candidate.workdir)
+        if (prefix && (!narrowedWorkdirs.has(root.pid) || prefix.length > narrowedWorkdirs.get(root.pid)!.length)) {
+          narrowedWorkdirs.set(root.pid, prefix)
+          existing.workdir = prefix
+          const labels = workdirLabels(prefix)
+          existing.folderName = labels.folderName
+          existing.shortPath = labels.shortPath
+        }
+      }
       const childHint = candidateHints.get(candidate.pid)
       if (childHint?.hasExplicitModel) rootHint.hasExplicitModel = true
       if (childHint?.ignoreUserConfig) rootHint.ignoreUserConfig = true

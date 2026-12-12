@@ -120,6 +120,7 @@ export function mockHost(options = {}) {
       }
     },
     settings: {
+      /** @param {string} [key] */
       async get(key) {
         const { settings } = await call('settings.get')
         return key === undefined ? settings : settings[key]

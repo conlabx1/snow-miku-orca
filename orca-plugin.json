@@ -4,7 +4,7 @@
   "main": "worker/index.ts",
   "id": "snow-miku",
   "name": "Snow Miku",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "description": "Snow Miku glacier and aurora themes, terminal palettes, frosted icons, a live sidebar roster and an illustrated workspace stage for .snowmiku files.",
   "license": "MIT",
   "author": {
@@ -25,13 +25,13 @@
     {
       "path": "assets/screenshots/snow-miku-dark.png",
       "alt": "Snow Miku Dark theme, terminal palette, frosted file icons, and winter night stage panel in Orca",
-      "caption": "Snow Miku Dark with winter night aurora stage panel",
+      "caption": "Snow Miku Dark theme with earlier winter night stage preview",
       "theme": "dark"
     },
     {
       "path": "assets/screenshots/snow-miku-light.png",
       "alt": "Snow Miku Light theme, terminal palette, frosted file icons, and winter day stage panel in Orca",
-      "caption": "Snow Miku Light with glacial daylight stage panel",
+      "caption": "Snow Miku Light theme with earlier glacial daylight stage preview",
       "theme": "light"
     }
   ],
