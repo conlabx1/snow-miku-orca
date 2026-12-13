@@ -2,6 +2,12 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.13
+
+For unknown workspaces, local scans check unquoted `run-worker.sh` directory labels containing spaces against disk, including when an inline prompt's final word ends in `.txt`, `.md`, `.prompt`, or `.json`. Scans check only absolute paths and `~` paths, skipping relative paths. Each label tries the full path first when it is at most 4096 characters long, then up to 16 leading prefixes (at most 17 checks total) until it finds a directory.
+
+Directory `stat` checks share a 500ms timeout budget per scan so slow mounts cannot stall directory verification. An `AbortSignal` cancels the wait immediately. Subsequent model configuration reads use `O_NONBLOCK`, accept only regular files up to 256 KiB, and respect scan cancellation.
+
 ## Changes in v0.4.12
 
 When unquoted `run-worker.sh` arguments leave the working directory unclear, local scans use the longest directory prefix that exists on disk. This keeps inline prompts out of folder labels and preserves spaces in workspace names across all engines, including `claude -p`, `agy -p` and wrapper-only jobs. If neither the disk check nor a descendant `codex exec` process identifies the directory, the roster omits the ambiguous label.
@@ -153,7 +159,7 @@ Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network reque
 - Dispatched Orca workers show a `worker` label and their task title. Click an agent row or activate it with Enter or Space to focus its terminal or workspace. Delegated rows expand to show available process details and a workspace button. Amber marks write access and ice blue marks readonly access.
 - On macOS and Linux, the trusted worker checks the local process list at the active and idle intervals above. It detects direct headless CLIs (`codex exec`, `claude -p`, `agy -p`) and `run-worker.sh <engine> <write|readonly> <workdir> <prompt_file>` invocations. A wrapper and its CLI subprocesses appear as one row. Only roster metadata reaches the frames. Windows shows the Orca roster without local process detection.
   - Supported wrapper engines are `codex`, `claude`, `mythos`, `carbon`, `agy-opus`, `agy-sonnet`, `gemini`, `opencode`, `aider` and `amp`.
-  - Pass a prompt file path (`<prompt_file>`) to keep prompt words out of folder labels for unknown workspaces. Shells strip quotes before `execve()`, so `ps` on macOS and Linux does not preserve shell quotes. When an unknown workspace still has an inline prompt in `ps`, local scans resolve the longest existing directory prefix on disk, falling back to a descendant `codex exec` directory from `-C` or `--cd`, or omitting the folder label if no directory prefix exists.
+  - Pass a prompt file path (`<prompt_file>`) to keep prompt words out of folder labels. Shells strip quotes before `execve()`, so `ps` on macOS and Linux does not preserve shell quotes. For unknown workspaces, local scans verify unquoted wrapper labels containing spaces only for absolute paths and `~` paths. For each label, scans try the full path first when it is at most 4096 characters long, then up to 16 leading prefixes (at most 17 checks total). Directory checks share a 500ms timeout budget per scan. If the path is relative, no candidate directory exists, or verification times out, the roster omits the label unless a descendant `codex exec` process narrowed the directory via `-C` or `--cd`.
 - Rows are sorted by urgency (`working`, then `waiting` or `blocked`, then `done`), with current workspace rows and workers first
 - `All` includes Orca agents from up to 16 prioritized workspaces and all detected local CLI workers. `Here` shows the current workspace, including CLI workers with no reported working directory. `Workers` includes dispatched and delegated workers across workspaces.
 - Both headers show active and total rows for the selected scope, which also determines the stage mood (`Idle`, `Working`, `Waiting`, or `Done`). The worker badge (`#worker-badge`) shows how many workers are active, for example `3W`. Hover to see how many are delegated. The badge disappears when there are no active workers.

@@ -29,6 +29,7 @@ type WorkerHints = {
   ignoreUserConfig: boolean
   hasExplicitModel: boolean
   ambiguousWorkdir?: boolean
+  verifyWorkdirOnDisk?: boolean
   rawWrapperWorkdir?: string | null
   narrowedByCli?: boolean
 }
@@ -38,6 +39,9 @@ type PsRow = { pid: number; ppid: number; etime: string; command: string }
 const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_AMBIGUOUS_DIR_CANDIDATES = 16
 const MAX_WORKDIR_PATH_LENGTH = 4096
+const DEFAULT_DIR_CHECK_TIMEOUT_MS = 500
+const MAX_TIMER_MS = 2_147_483_647
+const DIR_CHECK_TIMED_OUT = Symbol('dirCheckTimedOut')
 const psDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 function decodeMixedRun(bytes: Uint8Array, tokens: string[]): string {
@@ -138,12 +142,12 @@ function isExplicitPromptFileArg(rest: string): boolean {
   return rest === '/dev/null' || /\.(?:txt|md|prompt|json)$/i.test(rest)
 }
 
-function wrapperDirectory(tail: string, paths: string[]): { workdir: string | null; ambiguous: boolean } {
+function wrapperDirectory(tail: string, paths: string[]): { workdir: string | null; ambiguous: boolean; verifyOnDisk: boolean } {
   const clean = tail.trimEnd()
-  if (!clean) return { workdir: null, ambiguous: false }
-  if (/^["']/.test(clean)) return { workdir: word(clean).value || null, ambiguous: false }
+  if (!clean) return { workdir: null, ambiguous: false, verifyOnDisk: false }
+  if (/^["']/.test(clean)) return { workdir: word(clean).value || null, ambiguous: false, verifyOnDisk: false }
   const known = knownPath(clean, paths)
-  if (known) return { workdir: known, ambiguous: false }
+  if (known) return { workdir: known, ambiguous: false, verifyOnDisk: false }
   let cursor = 0
   while (cursor < clean.length) {
     const gapStart = cursor
@@ -151,9 +155,9 @@ function wrapperDirectory(tail: string, paths: string[]): { workdir: string | nu
     const tokStart = cursor
     if (gapStart < tokStart && /^["']?(?:\/|~\/|\.\.?\/)/.test(clean.slice(tokStart, tokStart + 4))) {
       const dir = clean.slice(0, gapStart)
-      const rest = clean.slice(tokStart)
-      const explicit = isExplicitPromptFileArg(rest)
-      return { workdir: dir, ambiguous: !explicit && /\s/.test(dir) }
+      const hasSpace = /\s/.test(dir)
+      const explicit = isExplicitPromptFileArg(clean.slice(tokStart))
+      return { workdir: dir, ambiguous: !explicit && hasSpace, verifyOnDisk: hasSpace }
     }
 
     const quote = clean[tokStart]
@@ -173,10 +177,12 @@ function wrapperDirectory(tail: string, paths: string[]): { workdir: string | nu
     while (cursor < clean.length && !/\s/.test(clean[cursor])) cursor++
     if (gapStart < tokStart && cursor === clean.length &&
         (quoted ? quoteEnd === cursor : /\.(?:txt|md|prompt|json)$/i.test(clean.slice(tokStart)))) {
-      return { workdir: clean.slice(0, gapStart), ambiguous: false }
+      const dir = clean.slice(0, gapStart)
+      return { workdir: dir, ambiguous: false, verifyOnDisk: /\s/.test(dir) }
     }
   }
-  return { workdir: clean, ambiguous: /\s/.test(clean) }
+  const hasSpace = /\s/.test(clean)
+  return { workdir: clean, ambiguous: hasSpace, verifyOnDisk: hasSpace }
 }
 
 function stripTrailingSlashes(value: string): string {
@@ -354,12 +360,13 @@ function inspect(command: string, paths: string[]): Job | 'managed' | 'session' 
     if (program === 'node' || program === 'bun') return null
     const parts = wrapperArgs.exec(args)
     if (!parts) return null
-    const { workdir, ambiguous } = wrapperDirectory(parts[3] ?? '', paths)
+    const { workdir, ambiguous, verifyOnDisk } = wrapperDirectory(parts[3] ?? '', paths)
     return {
       engine: parts[1], mode: parts[2] as Job['mode'], workdir, source: 'wrapper', model: null,
       hints: {
         profile: null, ignoreUserConfig: false, hasExplicitModel: false,
-        ambiguousWorkdir: ambiguous, rawWrapperWorkdir: ambiguous ? workdir : null
+        ambiguousWorkdir: ambiguous, rawWrapperWorkdir: ambiguous ? workdir : null,
+        verifyWorkdirOnDisk: verifyOnDisk
       }
     }
   }
@@ -620,15 +627,23 @@ function candidateWorkdirPrefixes(raw: string): string[] {
   let cursor = 0
   while (cursor < raw.length && /\s/.test(raw[cursor])) cursor++
   const start = cursor
-  while (cursor < raw.length && candidates.length < MAX_AMBIGUOUS_DIR_CANDIDATES) {
-    while (cursor < raw.length && !/\s/.test(raw[cursor])) cursor++
+  let end = raw.length
+  while (end > start && /\s/.test(raw[end - 1])) end--
+  const fullLength = end - start
+  const fullNormalized = fullLength > 0 && fullLength <= MAX_WORKDIR_PATH_LENGTH
+    ? stripTrailingSlashes(raw.slice(start, end)) || '/' : null
+  while (cursor < end && candidates.length < MAX_AMBIGUOUS_DIR_CANDIDATES) {
+    while (cursor < end && !/\s/.test(raw[cursor])) cursor++
     if (cursor - start > MAX_WORKDIR_PATH_LENGTH) break
     const normalized = stripTrailingSlashes(raw.slice(start, cursor)) || '/'
     if (!seen.has(normalized)) {
       seen.add(normalized)
       candidates.push(normalized)
     }
-    while (cursor < raw.length && /\s/.test(raw[cursor])) cursor++
+    while (cursor < end && /\s/.test(raw[cursor])) cursor++
+  }
+  if (fullNormalized && !seen.has(fullNormalized)) {
+    candidates.push(fullNormalized)
   }
   return candidates
 }
@@ -646,20 +661,62 @@ async function isExistingDirectory(dirPath: string, signal?: AbortSignal): Promi
   }
 }
 
+async function raceWithDeadline<T>(promise: Promise<T>, deadline: number, signal?: AbortSignal): Promise<T | typeof DIR_CHECK_TIMED_OUT> {
+  signal?.throwIfAborted()
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) {
+    promise.catch(() => {})
+    return DIR_CHECK_TIMED_OUT
+  }
+
+  return new Promise<T | typeof DIR_CHECK_TIMED_OUT>((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => finish(DIR_CHECK_TIMED_OUT), remaining)
+    function cleanup() {
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    function finish(value: T | typeof DIR_CHECK_TIMED_OUT) {
+      if (settled) return
+      cleanup()
+      resolve(value !== DIR_CHECK_TIMED_OUT && Date.now() >= deadline ? DIR_CHECK_TIMED_OUT : value)
+    }
+    function fail(error: unknown) {
+      if (settled) return
+      cleanup()
+      reject(error)
+    }
+    function onAbort() {
+      fail(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    promise.then(finish, fail)
+  })
+}
+
 export async function resolveAmbiguousWrapperWorkdirs(workers: DelegatedWorker[], options?: {
   hints?: Map<number, WorkerHints>
   isDirectory?: (dirPath: string) => Promise<boolean>
   signal?: AbortSignal
+  timeoutMs?: number
 }): Promise<DelegatedWorker[]> {
   const signal = options?.signal
   signal?.throwIfAborted()
+  const budgetMs = typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs >= 0
+    ? Math.min(options.timeoutMs, MAX_TIMER_MS) : DEFAULT_DIR_CHECK_TIMEOUT_MS
+  const deadline = Date.now() + budgetMs
   const checkDir = options?.isDirectory ?? (dirPath => isExistingDirectory(dirPath, signal))
   const checks = new Map<string, Promise<boolean>>()
   function cachedCheck(dirPath: string) {
     signal?.throwIfAborted()
     let pending = checks.get(dirPath)
     if (!pending) {
-      pending = checkDir(dirPath)
+      pending = Promise.resolve().then(() => checkDir(dirPath)).catch(error => {
+        if (signal?.aborted) throw error
+        return false
+      })
+      pending.catch(() => {})
       checks.set(dirPath, pending)
     }
     return pending
@@ -668,7 +725,7 @@ export async function resolveAmbiguousWrapperWorkdirs(workers: DelegatedWorker[]
   const resolved = await Promise.all(workers.map(async w => {
     const hint = options?.hints?.get(w.pid)
     if (hint) {
-      if (!hint.ambiguousWorkdir) return w
+      if (!hint.ambiguousWorkdir && !hint.verifyWorkdirOnDisk) return w
     } else if (w.source !== 'wrapper' || !w.workdir || !/\s/.test(w.workdir)) return w
 
     // A flattened child CLI path may stop at the first space in a real directory name.
@@ -680,7 +737,10 @@ export async function resolveAmbiguousWrapperWorkdirs(workers: DelegatedWorker[]
       const candidate = candidates[i]
       const fsPath = resolveProjectDir(candidate)
       if (!fsPath) continue
-      if (await cachedCheck(fsPath)) return { ...w, workdir: candidate, ...workdirLabels(candidate) }
+      if (Date.now() >= deadline) break
+      const outcome = await raceWithDeadline(cachedCheck(fsPath), deadline, signal)
+      if (outcome === DIR_CHECK_TIMED_OUT) break
+      if (outcome) return { ...w, workdir: candidate, ...workdirLabels(candidate) }
     }
     if (!hint || !hint.narrowedByCli) {
       return { ...w, workdir: null, folderName: null, shortPath: null }

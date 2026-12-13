@@ -173,7 +173,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.12')
+  assert.equal(manifest.version, '0.4.13')
   const { scripts } = readJson('package.json')
   assert.equal(scripts.typecheck, 'tsc --noEmit')
   assert.equal(scripts.verify, 'node scripts/verify.mjs')
@@ -3154,6 +3154,41 @@ test('ambiguous wrapper directories prefer the longest existing prefix and prese
   }
 })
 
+const sixteenWordFolder = Array.from({ length: 16 }, (_, i) => 'w' + (i + 1)).join(' ')
+const seventeenWordFolder = sixteenWordFolder + ' w17'
+
+test('a 16-word wrapper directory resolves before a one-word inline prompt', async () => {
+  const sixteenDir = '/work/' + sixteenWordFolder
+  const workers = parseDelegatedWorkers(`10 1 00:02 run-worker.sh claude write ${sixteenDir} fix`, [])
+  for (const directories of [['/work/w1', sixteenDir], [sixteenDir]]) {
+    const checked = []
+    const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+      async isDirectory(dir) {
+        checked.push(dir)
+        return directories.includes(dir)
+      }
+    })
+    assert.equal(worker.workdir, sixteenDir)
+    assert.deepEqual(checked, [sixteenDir + ' fix', sixteenDir])
+  }
+})
+
+test('a 17-word wrapper directory is checked first even at the path length limit', async () => {
+  const full = '/work/' + seventeenWordFolder
+  for (const workdir of [full, full.padEnd(4096, 'x')]) {
+    const workers = parseDelegatedWorkers(`10 1 00:02 run-worker.sh claude write ${workdir} /tmp/prompt.txt`, [])
+    const checked = []
+    const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+      async isDirectory(dir) {
+        checked.push(dir)
+        return dir === workdir || dir === '/work/w1'
+      }
+    })
+    assert.deepEqual(checked, [workdir])
+    assert.equal(worker.workdir, workdir)
+  }
+})
+
 test('unverified wrapper labels are cleared without checking relative paths', async () => {
   const workers = parseDelegatedWorkers([
     '10 1 00:02 run-worker.sh claude write /work/missing fix the login bug',
@@ -3209,8 +3244,8 @@ test('wrapper directory checks are bounded, shared across workers and cancellabl
   }
   const resolved = await resolveAmbiguousWrapperWorkdirs(workers.map(w => ({ ...w, workdir: padding + w.workdir })), options)
   assert.deepEqual(resolved.map(w => w.workdir), ['/work/app', '/work/app'])
-  assert.equal(checked.length, 16)
-  assert.equal(new Set(checked).size, 16)
+  assert.equal(checked.length, 17)
+  assert.equal(new Set(checked).size, 17)
   assert.ok(resolved.every(w => Object.keys(w).length === 11))
   checked.length = 0
   await resolveAmbiguousWrapperWorkdirs([{ ...workers[0], workdir: '/work/app' + padding + prompt }], options)
@@ -3222,6 +3257,136 @@ test('wrapper directory checks are bounded, shared across workers and cancellabl
   assert.equal(worker.workdir, null)
   assert.ok(elapsed < 100, 'Slash handling took ' + elapsed + ' ms')
   await assert.rejects(resolveAmbiguousWrapperWorkdirs(workers, { signal: AbortSignal.abort() }), { name: 'AbortError' })
+})
+
+test('a zero timeout skips wrapper directory checks', async () => {
+  const workers = parseDelegatedWorkers('10 1 00:02 run-worker.sh claude write /work/app fix', [])
+  const checked = []
+  const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+    timeoutMs: 0,
+    async isDirectory(dir) {
+      checked.push(dir)
+      return true
+    }
+  })
+  assert.equal(checked.length, 0)
+  assert.equal(worker.workdir, null)
+})
+
+test('an oversized wrapper directory timeout succeeds without timer warnings', async t => {
+  const workers = parseDelegatedWorkers('10 1 00:02 run-worker.sh claude write /work/app fix', [])
+  const warnings = []
+  const onWarning = warning => warnings.push(warning)
+  process.on('warning', onWarning)
+  t.after(() => process.off('warning', onWarning))
+  const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+    timeoutMs: Number.MAX_SAFE_INTEGER,
+    async isDirectory(dir) { return dir === '/work/app' }
+  })
+  await flushMicrotasks()
+  assert.deepEqual(warnings, [])
+  assert.equal(worker.workdir, '/work/app')
+})
+
+test('a wrapper directory result after the deadline is ignored even before the timer fires', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const workers = parseDelegatedWorkers('10 1 00:02 run-worker.sh claude write /work/app fix', [])
+  const check = Promise.withResolvers()
+  const pending = resolveAmbiguousWrapperWorkdirs(workers, {
+    timeoutMs: 30,
+    isDirectory: () => check.promise
+  })
+  await flushMicrotasks()
+  t.mock.timers.setTime(Date.now() + 31)
+  check.resolve(true)
+  const [worker] = await pending
+  assert.equal(worker.workdir, null)
+})
+
+test('a hung wrapper directory check clears all unverified labels on timeout', { timeout: 500 }, async () => {
+  const workers = parseDelegatedWorkers('10 1 00:02 run-worker.sh claude write /work/app fix', [])
+  const start = performance.now()
+  const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+    isDirectory: () => new Promise(() => {}),
+    timeoutMs: 25
+  })
+  const elapsed = performance.now() - start
+  assert.ok(elapsed < 150, 'Directory timeout took ' + elapsed + ' ms')
+  assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], [null, null, null])
+})
+
+test('three hung wrapper checks finish within one shared deadline', { timeout: 500 }, async t => {
+  const workers = parseDelegatedWorkers([
+    '10 1 00:02 run-worker.sh claude write /work/one fix',
+    '20 1 00:02 run-worker.sh claude write /work/two fix',
+    '30 1 00:02 run-worker.sh claude write /work/three fix'
+  ].join('\n'), [])
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const start = performance.now()
+  const pending = resolveAmbiguousWrapperWorkdirs(workers, {
+    isDirectory: () => new Promise(() => {}),
+    timeoutMs: 30
+  })
+  await flushMicrotasks()
+  t.mock.timers.tick(30)
+  const resolved = await pending
+  const elapsed = performance.now() - start
+  assert.ok(elapsed < 150, 'Shared directory timeout took ' + elapsed + ' ms')
+  assert.deepEqual(resolved.map(w => w.workdir), [null, null, null])
+})
+
+test('a wrapper directory timeout preserves the directory narrowed by a descendant CLI', { timeout: 500 }, async () => {
+  const workers = parseDelegatedWorkers([
+    '10 1 00:02 run-worker.sh codex write /work/app fix',
+    '11 10 00:01 codex exec -C /work/app fix'
+  ].join('\n'), [])
+  const hints = new Map([[10, {
+    profile: null, ignoreUserConfig: false, hasExplicitModel: false,
+    ambiguousWorkdir: true, rawWrapperWorkdir: '/work/app fix', narrowedByCli: true
+  }]])
+  const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+    hints,
+    isDirectory: () => new Promise(() => {}),
+    timeoutMs: 25
+  })
+  assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], ['/work/app', 'app', 'work/app'])
+})
+
+test('a directory rejection after timeout does not emit an unhandled rejection', { timeout: 500 }, async t => {
+  const workers = parseDelegatedWorkers('10 1 00:02 run-worker.sh claude write /work/app fix', [])
+  const unhandled = []
+  const onRejection = error => unhandled.push(error)
+  process.on('unhandledRejection', onRejection)
+  t.after(() => process.off('unhandledRejection', onRejection))
+  let rejected = false
+  const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+    async isDirectory() {
+      await sleep(40)
+      rejected = true
+      throw new Error('late directory failure')
+    },
+    timeoutMs: 15
+  })
+  assert.equal(worker.workdir, null)
+  assert.equal(rejected, false)
+  await sleep(50)
+  assert.equal(rejected, true)
+  assert.deepEqual(unhandled, [])
+})
+
+test('aborting a hung wrapper directory check rejects immediately', { timeout: 500 }, async t => {
+  const workers = parseDelegatedWorkers('10 1 00:02 run-worker.sh claude write /work/app fix', [])
+  const ac = new AbortController()
+  const start = performance.now()
+  const timer = setTimeout(() => ac.abort(), 15)
+  t.after(() => clearTimeout(timer))
+  await assert.rejects(resolveAmbiguousWrapperWorkdirs(workers, {
+    isDirectory: () => new Promise(() => {}),
+    signal: ac.signal,
+    timeoutMs: 5000
+  }), { name: 'AbortError' })
+  const elapsed = performance.now() - start
+  assert.ok(elapsed < 150, 'Directory cancellation took ' + elapsed + ' ms')
 })
 
 test('delegated process lines and wrapper directories handle long whitespace runs promptly', () => {
@@ -3762,10 +3927,17 @@ test('local scans verify wrapper directories before reading project settings', {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const app = path.join(dir, 'app')
   const suite = path.join(dir, 'app suite')
+  const shortDir = path.join(dir, 'w1')
+  const sixteenDir = path.join(dir, sixteenWordFolder)
+  const longDir = path.join(dir, seventeenWordFolder)
   const missing = path.join(dir, 'missing')
   const pipe = path.join(dir, 'pipe')
-  fs.mkdirSync(path.join(app, '.claude'), { recursive: true })
-  fs.writeFileSync(path.join(app, '.claude', 'settings.json'), '{"model":"project-claude"}')
+  for (const [project, model] of [
+    [app, 'project-claude'], [shortDir, 'short-model'], [sixteenDir, 'sixteen-model'], [longDir, 'long-model']
+  ]) {
+    fs.mkdirSync(path.join(project, '.claude'), { recursive: true })
+    fs.writeFileSync(path.join(project, '.claude', 'settings.json'), JSON.stringify({ model }))
+  }
   fs.mkdirSync(suite)
   execFileSync('mkfifo', [pipe])
   fs.writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf \'%s\\n\' "$SNOW_MIKU_TEST_PS"\n', { mode: 0o700 })
@@ -3790,7 +3962,16 @@ test('local scans verify wrapper directories before reading project settings', {
       `100 0 00:02 run-worker.sh claude write ${missing} fix /src/login.ts`,
       '110 0 00:02 run-worker.sh claude write app review /src/login.ts',
       `120 0 00:02 run-worker.sh claude write ${app} absent /dev/null`,
-      `130 0 00:02 run-worker.sh claude write ${app} absent /tmp/prompt.txt`
+      `130 0 00:02 run-worker.sh claude write ${app} absent /tmp/prompt.txt`,
+      `140 0 00:02 run-worker.sh claude write ${suite} /tmp/prompt.txt`,
+      `150 0 00:02 run-worker.sh claude write ${app} fix README.md`,
+      `160 0 00:02 run-worker.sh claude write ${app} update package.json`,
+      `170 0 00:02 run-worker.sh claude write ${app} check ./notes.txt`,
+      `180 0 00:02 run-worker.sh claude write ${app} read /tmp/spec.prompt`,
+      `190 0 00:02 run-worker.sh claude write ${missing} fix README.md`,
+      '200 0 00:02 run-worker.sh claude write app fix README.md',
+      `210 0 00:02 run-worker.sh claude write ${longDir} /tmp/prompt.txt`,
+      `220 0 00:02 run-worker.sh claude write ${sixteenDir} fix`
     ].join('\n')
   }
   const saved = Object.keys(env).map(key => [key, process.env[key]])
@@ -3800,13 +3981,19 @@ test('local scans verify wrapper directories before reading project settings', {
     assert.deepEqual(Object.fromEntries(workers.map(w => [w.pid, [w.workdir, w.folderName]])), {
       10: [app, 'app'], 20: [app, 'app'], 30: [suite, 'app suite'],
       40: [app, 'app'], 50: [suite, 'app suite'], 60: [null, null], 70: [null, null],
-      80: [missing, 'missing'], 90: [missing + ' suite', 'missing suite'],
-      100: [null, null], 110: [null, null],
-      120: [app + ' absent', 'app absent'], 130: [app + ' absent', 'app absent']
+      80: [missing, 'missing'], 90: [null, null], 100: [null, null], 110: [null, null],
+      120: [app, 'app'], 130: [app, 'app'], 140: [suite, 'app suite'],
+      150: [app, 'app'], 160: [app, 'app'], 170: [app, 'app'], 180: [app, 'app'],
+      190: [null, null], 200: [null, null], 210: [longDir, seventeenWordFolder],
+      220: [sixteenDir, sixteenWordFolder]
     })
-    assert.equal(workers.find(w => w.pid === 10).model, 'project-claude')
-    for (const pid of [60, 70, 100, 110]) assert.equal(workers.find(w => w.pid === pid).shortPath, null)
-    for (const pid of [120, 130]) assert.equal(workers.find(w => w.pid === pid).model, null)
+    assert.equal(workers.find(w => w.pid === 210).model, 'long-model')
+    assert.equal(workers.find(w => w.pid === 220).model, 'sixteen-model')
+    for (const pid of [60, 70, 90, 100, 110, 190, 200]) assert.equal(workers.find(w => w.pid === pid).shortPath, null)
+    for (const pid of [10, 40, 120, 130, 150, 160, 170, 180]) {
+      assert.equal(workers.find(w => w.pid === pid).model, 'project-claude')
+    }
+    for (const pid of [50, 140]) assert.equal(workers.find(w => w.pid === pid).model, null)
     for (const worker of workers) {
       assert.deepEqual(Object.keys(worker).sort(), [
         'elapsedSec', 'engine', 'folderName', 'id', 'mode', 'model', 'pid', 'shortPath', 'source', 'startedAt', 'workdir'
@@ -4107,6 +4294,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.13'))
   assert.ok(readme.includes('## Changes in v0.4.12'))
   assert.ok(!readme.includes('quote the prompt'))
   assert.ok(readme.includes('## Changes in v0.4.11'))
