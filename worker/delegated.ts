@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants, type Stats } from 'node:fs'
-import { lstat, open, realpath } from 'node:fs/promises'
+import { lstat, open, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { isSafeModelName, sanitizeModel } from '../shared/roster.js'
@@ -29,11 +29,15 @@ type WorkerHints = {
   ignoreUserConfig: boolean
   hasExplicitModel: boolean
   ambiguousWorkdir?: boolean
+  rawWrapperWorkdir?: string | null
+  narrowedByCli?: boolean
 }
-type Job = Pick<DelegatedWorker, 'engine' | 'mode' | 'workdir' | 'source' | 'model'> & WorkerHints
+type Job = Pick<DelegatedWorker, 'engine' | 'mode' | 'workdir' | 'source' | 'model'> & { hints: WorkerHints }
 type PsRow = { pid: number; ppid: number; etime: string; command: string }
 
 const MAX_CONFIG_BYTES = 256 * 1024
+const MAX_AMBIGUOUS_DIR_CANDIDATES = 16
+const MAX_WORKDIR_PATH_LENGTH = 4096
 const psDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 function decodeMixedRun(bytes: Uint8Array, tokens: string[]): string {
@@ -121,6 +125,19 @@ function knownCliDirectory(text: string, start: number, paths: string[]) {
   return { end: suffix.end, value: path + suffix.value }
 }
 
+function isExplicitPromptFileArg(rest: string): boolean {
+  if (!rest) return false
+  const quote = rest[0]
+  if (quote === '"' || quote === "'") {
+    if (rest.length < 2 || rest[rest.length - 1] !== quote) return false
+    const inner = rest.slice(1, -1)
+    if (inner.includes(quote)) return false
+    return inner === '/dev/null' || /\.(?:txt|md|prompt|json)$/i.test(inner)
+  }
+  if (/\s/.test(rest)) return false
+  return rest === '/dev/null' || /\.(?:txt|md|prompt|json)$/i.test(rest)
+}
+
 function wrapperDirectory(tail: string, paths: string[]): { workdir: string | null; ambiguous: boolean } {
   const clean = tail.trimEnd()
   if (!clean) return { workdir: null, ambiguous: false }
@@ -133,7 +150,10 @@ function wrapperDirectory(tail: string, paths: string[]): { workdir: string | nu
     while (cursor < clean.length && /\s/.test(clean[cursor])) cursor++
     const tokStart = cursor
     if (gapStart < tokStart && /^["']?(?:\/|~\/|\.\.?\/)/.test(clean.slice(tokStart, tokStart + 4))) {
-      return { workdir: clean.slice(0, gapStart), ambiguous: false }
+      const dir = clean.slice(0, gapStart)
+      const rest = clean.slice(tokStart)
+      const explicit = isExplicitPromptFileArg(rest)
+      return { workdir: dir, ambiguous: !explicit && /\s/.test(dir) }
     }
 
     const quote = clean[tokStart]
@@ -159,8 +179,14 @@ function wrapperDirectory(tail: string, paths: string[]): { workdir: string | nu
   return { workdir: clean, ambiguous: /\s/.test(clean) }
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value[end - 1] === '/') end--
+  return end === 0 ? (value.length ? '/' : '') : value.slice(0, end)
+}
+
 function matchesWorkdirPrefix(fullWorkdir: string, candidateWorkdir: string): string | null {
-  const prefix = candidateWorkdir.replace(/\/+$/, '') || '/'
+  const prefix = stripTrailingSlashes(candidateWorkdir) || '/'
   if (!fullWorkdir.startsWith(prefix)) return null
   let idx = prefix.length
   while (idx < fullWorkdir.length && fullWorkdir[idx] === '/') idx++
@@ -282,7 +308,7 @@ function parseCli(engine: string, args: string, paths: string[]): Job | null {
   if (engine === 'agy' && model.includes('carbon')) engine = 'carbon'
   return {
     engine, mode, workdir, source: 'cli', model: modelDisplay,
-    profile: codexProfile, ignoreUserConfig, hasExplicitModel: Boolean(effectiveRaw.trim()), ambiguousWorkdir: false
+    hints: { profile: codexProfile, ignoreUserConfig, hasExplicitModel: Boolean(effectiveRaw.trim()) }
   }
 }
 
@@ -331,7 +357,10 @@ function inspect(command: string, paths: string[]): Job | 'managed' | 'session' 
     const { workdir, ambiguous } = wrapperDirectory(parts[3] ?? '', paths)
     return {
       engine: parts[1], mode: parts[2] as Job['mode'], workdir, source: 'wrapper', model: null,
-      profile: null, ignoreUserConfig: false, hasExplicitModel: false, ambiguousWorkdir: ambiguous
+      hints: {
+        profile: null, ignoreUserConfig: false, hasExplicitModel: false,
+        ambiguousWorkdir: ambiguous, rawWrapperWorkdir: ambiguous ? workdir : null
+      }
     }
   }
   const cli = name === 'codex.js' ? 'codex' : name
@@ -359,12 +388,11 @@ function parseDelegatedWorkersWithHints(psOutput: string, knownWorkspacePaths: s
     if (job === 'managed') managed.add(row.pid)
     else if (job === 'session') interactive.add(row.pid)
     else if (job) {
-      const { profile, ignoreUserConfig, hasExplicitModel, ambiguousWorkdir, ...fields } = job
-      candidateHints.set(row.pid, { profile, ignoreUserConfig, hasExplicitModel, ambiguousWorkdir })
+      const { hints: jobHints, ...fields } = job
+      candidateHints.set(row.pid, jobHints)
       const elapsedSec = parseEtime(row.etime)
       candidates.set(row.pid, {
         id: `delegated:${row.pid}`, pid: row.pid, ...fields, ...workdirLabels(job.workdir),
-        model: job.model ?? null,
         elapsedSec, startedAt: now - elapsedSec * 1000
       })
     }
@@ -407,6 +435,7 @@ function parseDelegatedWorkersWithHints(psOutput: string, knownWorkspacePaths: s
         if (prefix && (!narrowedWorkdirs.has(root.pid) || prefix.length > narrowedWorkdirs.get(root.pid)!.length)) {
           narrowedWorkdirs.set(root.pid, prefix)
           existing.workdir = prefix
+          rootHint.narrowedByCli = true
           const labels = workdirLabels(prefix)
           existing.folderName = labels.folderName
           existing.shortPath = labels.shortPath
@@ -585,6 +614,83 @@ function resolveProjectDir(workdir: string | null): string | null {
   return isAbsolute(workdir) ? workdir : null
 }
 
+function candidateWorkdirPrefixes(raw: string): string[] {
+  const candidates: string[] = []
+  const seen = new Set<string>()
+  let cursor = 0
+  while (cursor < raw.length && /\s/.test(raw[cursor])) cursor++
+  const start = cursor
+  while (cursor < raw.length && candidates.length < MAX_AMBIGUOUS_DIR_CANDIDATES) {
+    while (cursor < raw.length && !/\s/.test(raw[cursor])) cursor++
+    if (cursor - start > MAX_WORKDIR_PATH_LENGTH) break
+    const normalized = stripTrailingSlashes(raw.slice(start, cursor)) || '/'
+    if (!seen.has(normalized)) {
+      seen.add(normalized)
+      candidates.push(normalized)
+    }
+    while (cursor < raw.length && /\s/.test(raw[cursor])) cursor++
+  }
+  return candidates
+}
+
+async function isExistingDirectory(dirPath: string, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted()
+  if (!dirPath || dirPath.includes('\0') || dirPath.length > MAX_WORKDIR_PATH_LENGTH) return false
+  try {
+    const info = await stat(dirPath)
+    signal?.throwIfAborted()
+    return info.isDirectory()
+  } catch {
+    signal?.throwIfAborted()
+    return false
+  }
+}
+
+export async function resolveAmbiguousWrapperWorkdirs(workers: DelegatedWorker[], options?: {
+  hints?: Map<number, WorkerHints>
+  isDirectory?: (dirPath: string) => Promise<boolean>
+  signal?: AbortSignal
+}): Promise<DelegatedWorker[]> {
+  const signal = options?.signal
+  signal?.throwIfAborted()
+  const checkDir = options?.isDirectory ?? (dirPath => isExistingDirectory(dirPath, signal))
+  const checks = new Map<string, Promise<boolean>>()
+  function cachedCheck(dirPath: string) {
+    signal?.throwIfAborted()
+    let pending = checks.get(dirPath)
+    if (!pending) {
+      pending = checkDir(dirPath)
+      checks.set(dirPath, pending)
+    }
+    return pending
+  }
+
+  const resolved = await Promise.all(workers.map(async w => {
+    const hint = options?.hints?.get(w.pid)
+    if (hint) {
+      if (!hint.ambiguousWorkdir) return w
+    } else if (w.source !== 'wrapper' || !w.workdir || !/\s/.test(w.workdir)) return w
+
+    // A flattened child CLI path may stop at the first space in a real directory name.
+    const source = hint?.rawWrapperWorkdir || w.workdir
+    if (!source) return w
+    const candidates = candidateWorkdirPrefixes(source)
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      signal?.throwIfAborted()
+      const candidate = candidates[i]
+      const fsPath = resolveProjectDir(candidate)
+      if (!fsPath) continue
+      if (await cachedCheck(fsPath)) return { ...w, workdir: candidate, ...workdirLabels(candidate) }
+    }
+    if (!hint || !hint.narrowedByCli) {
+      return { ...w, workdir: null, folderName: null, shortPath: null }
+    }
+    return w
+  }))
+  signal?.throwIfAborted()
+  return resolved
+}
+
 export async function resolveDefaultWorkerModels(workers: DelegatedWorker[], options?: {
   hints?: Map<number, WorkerHints>
   readText?: (filePath: string) => Promise<string | null>
@@ -671,5 +777,6 @@ export async function scanLocalDelegatedWorkers(knownWorkspacePaths: string[], s
   })
   signal?.throwIfAborted()
   const { workers, hints } = parseDelegatedWorkersWithHints(output, knownWorkspacePaths)
-  return await resolveDefaultWorkerModels(workers, { hints, signal })
+  const resolvedWorkdirs = await resolveAmbiguousWrapperWorkdirs(workers, { hints, signal })
+  return await resolveDefaultWorkerModels(resolvedWorkdirs, { hints, signal })
 }

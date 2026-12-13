@@ -6,7 +6,8 @@ import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   decodePsVis, psEnvironment, parseDelegatedWorkers, parseEtime, formatElapsed,
-  parseCodexConfigModel, parseClaudeSettingsModel, resolveDefaultWorkerModels, scanLocalDelegatedWorkers
+  parseCodexConfigModel, parseClaudeSettingsModel, resolveDefaultWorkerModels,
+  resolveAmbiguousWrapperWorkdirs, scanLocalDelegatedWorkers
 } from '../worker/delegated.ts'
 import { mountPanel } from '../panel/panel.js'
 import { connectStoredPrefs } from '../shared/storage.js'
@@ -172,7 +173,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.11')
+  assert.equal(manifest.version, '0.4.12')
   const { scripts } = readJson('package.json')
   assert.equal(scripts.typecheck, 'tsc --noEmit')
   assert.equal(scripts.verify, 'node scripts/verify.mjs')
@@ -3034,6 +3035,12 @@ test('delegated wrappers retain unknown spaced directories without a trailing pr
   assert.ok(!JSON.stringify(workers).includes('/dev/null'))
 })
 
+test('known workspace paths take priority over trailing prompt file extensions in inline prompts', () => {
+  const [worker] = parseDelegatedWorkers(
+    '10 1 00:02 run-worker.sh claude write /w/app fix src/login.ts notes.md', ['/w/app'])
+  assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], ['/w/app', 'app', 'w/app'])
+})
+
 test('delegated display paths omit home directories and usernames', () => {
   for (const home of ['/Users/alice', '/home/alice', '/HOME/alice', '~', '\\Users\\alice', 'C:\\Users\\alice']) {
     const separator = home.includes('\\') ? '\\' : '/'
@@ -3097,8 +3104,13 @@ test('ambiguous wrappers use the longest matching descendant directory in either
 test('descendant directories leave sibling prefixes and unambiguous wrapper paths intact', () => {
   for (const [tail, directory, expected] of [
     ['/work/app2 fix', '/work/app', '/work/app2 fix'],
+    ['/work/app fix', '/work/app///', '/work/app'],
     ['/work/app /dev/null', '/work/app/sub', '/work/app'],
-    ['/work/app suite /dev/null', '/work/app', '/work/app suite']
+    ['/work/app suite /dev/null', '/work/app', '/work/app suite'],
+    ['/work/app suite "/tmp/task notes.MD"', '/work/app', '/work/app suite'],
+    ["/work/app suite '/tmp/task prompt.json'", '/work/app', '/work/app suite'],
+    ['/work/app fix /src/login.ts notes.md', '/work/app', '/work/app'],
+    ['/work/app fix "/src/login.ts" "/tmp/task.md"', '/work/app', '/work/app']
   ]) {
     const [worker] = parseDelegatedWorkers([
       '101 1 00:03 run-worker.sh codex write ' + tail,
@@ -3107,6 +3119,109 @@ test('descendant directories leave sibling prefixes and unambiguous wrapper path
     assert.equal(worker.workdir, expected)
     assert.equal('ambiguousWorkdir' in worker, false)
   }
+})
+
+test('wrapper-only, Claude and agy jobs drop inline prompts from verified directory labels', async () => {
+  const workers = parseDelegatedWorkers([
+    '10 1 00:02 run-worker.sh codex write /work/app fix the login bug',
+    '20 1 00:02 run-worker.sh claude write /work/app fix the login bug',
+    '21 20 00:01 claude -p fix the login bug',
+    '30 1 00:02 run-worker.sh agy-opus write /work/app fix the login bug',
+    '31 30 00:01 agy -p fix the login bug'
+  ].join('\n'), [])
+  const resolved = await resolveAmbiguousWrapperWorkdirs(workers, {
+    async isDirectory(dir) { return dir === '/work/app' }
+  })
+  assert.deepEqual(resolved.map(w => w.pid), [10, 20, 30])
+  for (const worker of resolved) {
+    assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], ['/work/app', 'app', 'work/app'])
+    assert.equal(Object.keys(worker).length, 11)
+  }
+})
+
+test('ambiguous wrapper directories prefer the longest existing prefix and preserve tilde labels', async () => {
+  const directories = new Set(['/work/app', '/work/app suite', path.join(homedir(), 'Projects/app'), homedir()])
+  for (const [workdir, folderName, shortPath] of [
+    ['/work/app suite', 'app suite', 'work/app suite'],
+    ['~/Projects/app', 'app', 'Projects/app'],
+    ['~', null, null]
+  ]) {
+    const workers = parseDelegatedWorkers('10 1 00:02 run-worker.sh claude write ' + workdir + ' fix the login bug', [])
+    const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+      async isDirectory(dir) { return directories.has(dir) }
+    })
+    assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], [workdir, folderName, shortPath])
+  }
+})
+
+test('unverified wrapper labels are cleared without checking relative paths', async () => {
+  const workers = parseDelegatedWorkers([
+    '10 1 00:02 run-worker.sh claude write /work/missing fix the login bug',
+    '20 1 00:02 run-worker.sh claude write app fix the login bug'
+  ].join('\n'), [])
+  const checked = []
+  const resolved = await resolveAmbiguousWrapperWorkdirs(workers, {
+    async isDirectory(dir) {
+      checked.push(dir)
+      return false
+    }
+  })
+  assert.deepEqual(checked, [
+    '/work/missing fix the login bug', '/work/missing fix the login', '/work/missing fix the',
+    '/work/missing fix', '/work/missing'
+  ])
+  assert.deepEqual(resolved.map(w => [w.workdir, w.folderName, w.shortPath]), [[null, null, null], [null, null, null]])
+})
+
+test('missing worker hints and empty raw paths still verify wrapper directories', async () => {
+  const workers = parseDelegatedWorkers('10 1 00:02 run-worker.sh claude write /work/missing fix', [])
+  const hint = {
+    profile: null, ignoreUserConfig: false, hasExplicitModel: false,
+    ambiguousWorkdir: true, rawWrapperWorkdir: ''
+  }
+  for (const hints of [new Map(), new Map([[10, hint]])]) {
+    const checked = []
+    const [worker] = await resolveAmbiguousWrapperWorkdirs(workers, {
+      hints,
+      async isDirectory(dir) {
+        checked.push(dir)
+        return false
+      }
+    })
+    assert.deepEqual(checked, ['/work/missing fix', '/work/missing'])
+    assert.deepEqual([worker.workdir, worker.folderName, worker.shortPath], [null, null, null])
+  }
+})
+
+test('wrapper directory checks are bounded, shared across workers and cancellable', async () => {
+  const prompt = Array.from({ length: 25 }, (_, i) => 'word' + i).join(' ')
+  const workers = parseDelegatedWorkers([
+    '10 1 00:02 run-worker.sh codex write /work/app ' + prompt,
+    '20 1 00:02 run-worker.sh claude write /work/app ' + prompt
+  ].join('\n'), [])
+  const padding = ' '.repeat(50_000)
+  const checked = []
+  const options = {
+    async isDirectory(dir) {
+      checked.push(dir)
+      return dir === '/work/app'
+    }
+  }
+  const resolved = await resolveAmbiguousWrapperWorkdirs(workers.map(w => ({ ...w, workdir: padding + w.workdir })), options)
+  assert.deepEqual(resolved.map(w => w.workdir), ['/work/app', '/work/app'])
+  assert.equal(checked.length, 16)
+  assert.equal(new Set(checked).size, 16)
+  assert.ok(resolved.every(w => Object.keys(w).length === 11))
+  checked.length = 0
+  await resolveAmbiguousWrapperWorkdirs([{ ...workers[0], workdir: '/work/app' + padding + prompt }], options)
+  assert.deepEqual(checked, ['/work/app'])
+  const workdir = '/'.repeat(4000) + 'x fix'
+  const start = performance.now()
+  const [worker] = await resolveAmbiguousWrapperWorkdirs([{ ...workers[0], workdir }], options)
+  const elapsed = performance.now() - start
+  assert.equal(worker.workdir, null)
+  assert.ok(elapsed < 100, 'Slash handling took ' + elapsed + ' ms')
+  await assert.rejects(resolveAmbiguousWrapperWorkdirs(workers, { signal: AbortSignal.abort() }), { name: 'AbortError' })
 })
 
 test('delegated process lines and wrapper directories handle long whitespace runs promptly', () => {
@@ -3642,6 +3757,69 @@ test('local scan carries child profile and ignore flags onto wrapper rows', asyn
   }
 })
 
+test('local scans verify wrapper directories before reading project settings', { skip: process.platform === 'win32' }, async t => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'snow-miku-scan-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const app = path.join(dir, 'app')
+  const suite = path.join(dir, 'app suite')
+  const missing = path.join(dir, 'missing')
+  const pipe = path.join(dir, 'pipe')
+  fs.mkdirSync(path.join(app, '.claude'), { recursive: true })
+  fs.writeFileSync(path.join(app, '.claude', 'settings.json'), '{"model":"project-claude"}')
+  fs.mkdirSync(suite)
+  execFileSync('mkfifo', [pipe])
+  fs.writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf \'%s\\n\' "$SNOW_MIKU_TEST_PS"\n', { mode: 0o700 })
+  const env = {
+    PATH: dir,
+    CODEX_HOME: dir,
+    CLAUDE_CONFIG_DIR: dir,
+    SNOW_MIKU_TEST_PS: [
+      `10 0 00:02 run-worker.sh claude write ${app} fix the login bug`,
+      '11 10 00:01 claude -p fix the login bug',
+      `20 0 00:02 run-worker.sh agy-opus write ${app} fix the login bug`,
+      '21 20 00:01 agy -p fix the login bug',
+      `30 0 00:02 run-worker.sh codex write ${suite} fix the login bug`,
+      `31 30 00:01 codex exec -C ${suite} fix the login bug`,
+      `40 0 00:02 run-worker.sh claude write ${app} fix /src/login.ts`,
+      `50 0 00:02 run-worker.sh claude write ${suite} /dev/null`,
+      `60 0 00:02 run-worker.sh claude write ${missing} fix the login bug`,
+      `70 0 00:02 run-worker.sh claude write ${pipe} fix the login bug`,
+      `80 0 00:02 run-worker.sh codex write ${missing} fix the login bug`,
+      `81 80 00:01 codex exec --cd "${missing}" fix the login bug`,
+      `90 0 00:02 run-worker.sh claude write ${missing} suite /dev/null`,
+      `100 0 00:02 run-worker.sh claude write ${missing} fix /src/login.ts`,
+      '110 0 00:02 run-worker.sh claude write app review /src/login.ts',
+      `120 0 00:02 run-worker.sh claude write ${app} absent /dev/null`,
+      `130 0 00:02 run-worker.sh claude write ${app} absent /tmp/prompt.txt`
+    ].join('\n')
+  }
+  const saved = Object.keys(env).map(key => [key, process.env[key]])
+  try {
+    Object.assign(process.env, env)
+    const workers = await scanLocalDelegatedWorkers([])
+    assert.deepEqual(Object.fromEntries(workers.map(w => [w.pid, [w.workdir, w.folderName]])), {
+      10: [app, 'app'], 20: [app, 'app'], 30: [suite, 'app suite'],
+      40: [app, 'app'], 50: [suite, 'app suite'], 60: [null, null], 70: [null, null],
+      80: [missing, 'missing'], 90: [missing + ' suite', 'missing suite'],
+      100: [null, null], 110: [null, null],
+      120: [app + ' absent', 'app absent'], 130: [app + ' absent', 'app absent']
+    })
+    assert.equal(workers.find(w => w.pid === 10).model, 'project-claude')
+    for (const pid of [60, 70, 100, 110]) assert.equal(workers.find(w => w.pid === pid).shortPath, null)
+    for (const pid of [120, 130]) assert.equal(workers.find(w => w.pid === pid).model, null)
+    for (const worker of workers) {
+      assert.deepEqual(Object.keys(worker).sort(), [
+        'elapsedSec', 'engine', 'folderName', 'id', 'mode', 'model', 'pid', 'shortPath', 'source', 'startedAt', 'workdir'
+      ])
+    }
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
 function mockWorkerApi(results) {
   const handlers = new Map()
   const commands = new Map()
@@ -3929,6 +4107,8 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.12'))
+  assert.ok(!readme.includes('quote the prompt'))
   assert.ok(readme.includes('## Changes in v0.4.11'))
   assert.ok(readme.includes('## Changes in v0.4.10'))
   assert.ok(readme.includes('Settings -> Terminal -> Window -> Background opacity'))
