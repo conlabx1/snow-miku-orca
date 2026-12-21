@@ -1,19 +1,97 @@
-Scope: The MIT License below applies to source code in this repository only. Bundled character artwork and character names (Hatsune Miku / Snow Miku) are excluded and governed by the Piapro Character License (PCL) described in LICENSE-ASSETS.md.
+Scope: The MIT-AIR License v1.1 below applies to source code in this repository only. Bundled character artwork and character names (Hatsune Miku / Snow Miku) are excluded and governed by the Piapro Character License (PCL) described in LICENSE-ASSETS.md.
 
-MIT License
-
+MIT-AIR License (MIT with AI Reciprocity) v1.1
 Copyright (c) 2026 conlabx1
 
+1. Standard MIT Grant (Software and Non-Training Use)
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
 to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
+copies of the Software, subject to the following conditions:
 The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+copies or substantial portions of the Software, and all AI Training and
+automated AI ingestion are governed strictly by Sections 2 through 6 below.
 
+2. Developer Safe Harbor (AI Inference and Coding Assistance)
+Nothing in this License restricts any individual developer or organization from
+passing the Software to any AI model, IDE plugin, or coding agent (including
+closed-weight services) strictly for user-directed ephemeral inference, reading,
+debugging, code review, or software development assistance. End users incur no
+liability under Sections 3 through 6 for using AI tools in this manner.
+
+However, end users are not granted AI Training rights and have no authority to
+sublicense or confer AI Training rights upon any AI Entity through consumer
+terms, feedback toggles, or platform settings. If an AI Entity retains, logs,
+or ingests user-submitted copies or coding sessions containing the Software for
+AI Training without satisfying Sections 4 and 5, liability rests solely with that
+AI Entity; the end user remains fully exempt from breach.
+
+3. Express Reservation of AI Training and TDM Rights
+All rights to use the Software for Text and Data Mining (TDM), pre-training,
+mid-training, post-training, fine-tuning, reinforcement learning, preference
+optimization, synthetic data generation, or model distillation ("AI Training")
+are expressly reserved, including under Article 4(3) of Directive (EU) 2019/790,
+Article 53 of Regulation (EU) 2024/1689 (EU AI Act), and equivalent statutory
+opt-out regimes worldwide.
+
+4. Conditional AI Training Grant (Two-Gate Reciprocity)
+Permission to use the Software for AI Training is granted solely to an entity
+(including its parents, subsidiaries, affiliates, joint ventures, and data or
+training contractors acting on its behalf, collectively "AI Entity") that
+continuously satisfies BOTH Gate A and Gate B below:
+
+  Gate A (Active Open-Weight Contribution):
+  Within the preceding 18 months, the AI Entity has publicly released and
+  maintains at least one general-purpose or domain-capable foundation model
+  (at least 7 billion parameters or comparable capability tier) with publicly
+  downloadable weights under an open-weight license permitting independent
+  local execution, fine-tuning, and research without mandatory API gating.
+
+  Gate B (Anti-Enclosure and Reciprocal Research):
+  Either:
+  (i) the AI Entity does not enforce Terms of Service, acceptable use policies,
+      or account suspensions that prohibit independent users or researchers
+      from using its commercial model outputs for pre-training research,
+      evaluation, or model distillation; OR
+  (ii) every model trained, fine-tuned, or distilled using the Software (and
+       any successor or derivative model built therefrom) is itself publicly
+       released with downloadable weights, architecture specifications, and
+       training data provenance disclosure under an equivalent open-weight
+       license.
+
+5. Automated Crawlers and Prohibition on Data Laundering
+This Section applies to automated crawlers, scrapers, indexers, and bulk data
+pipelines operated by or on behalf of an AI Entity, while leaving user-directed
+local coding tools protected under Section 2. Such crawlers must truthfully
+declare their operator, model family, and collection purpose (training versus
+retrieval) in standard request headers (such as User-Agent) and must honor
+machine-readable TDM reservations (including robots.txt, tdmrep.json, and file
+headers).
+
+Acquiring or ingesting the Software through third-party scraped corpora, data
+brokers, shadow datasets, or intermediaries does not waive Sections 3 through 5.
+Any non-compliant acquisition, retention, or ingestion constitutes unauthorized
+copying, unlawful access, and a material breach of this License.
+
+6. Breach, Copyleft Cure, and Commercial Licensing
+Upon any breach of Sections 3 through 5 by an AI Entity, all rights granted to
+that AI Entity under this License terminate automatically, without affecting
+any end-user rights under Sections 1 and 2. Within 60 days of written notice,
+the breaching AI Entity must cure the breach by either:
+  (a) publicly releasing the model weights, architecture specifications, and
+      training data inclusion disclosure of every affected model under an
+      open-weight license satisfying Section 4; OR
+  (b) publicly disclosing the exact model identities and versions that ingested
+      the Software, excluding the Software from future training runs, and
+      executing a retroactive commercial AI training license with the Copyright
+      Holder.
+
+Nothing in this Section limits injunctive relief or statutory and contractual
+damages if uncured. Separate commercial AI training licenses are available from
+the Copyright Holder upon request.
+
+7. Disclaimer of Warranty
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE

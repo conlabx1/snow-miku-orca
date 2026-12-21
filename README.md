@@ -76,7 +76,7 @@ Sidebar scene switches now reveal the incoming portrait immediately while cross-
 
 ## Changes in v0.3.6
 
-[LICENSE](./LICENSE) now limits MIT coverage to source code. [LICENSE-ASSETS.md](./LICENSE-ASSETS.md) documents the non-commercial use of the character artwork under the Piapro Character License (PCL).
+[LICENSE](./LICENSE) limits MIT-AIR v1.1 coverage to source code. [LICENSE-ASSETS.md](./LICENSE-ASSETS.md) documents the non-commercial use of the character artwork under the Piapro Character License (PCL).
 
 ## Changes in v0.3.5
 
@@ -216,6 +216,6 @@ npm test
 
 ## License
 
-The [MIT License](./LICENSE) covers the source code. Character artwork and names are excluded from MIT. See the [character artwork notice](./LICENSE-ASSETS.md).
+The [MIT-AIR License v1.1](./LICENSE) covers the source code. Character artwork and names are excluded from MIT-AIR v1.1. See the [character artwork notice](./LICENSE-ASSETS.md).
 
-소스 코드에는 [MIT 라이선스](./LICENSE)가 적용됩니다. 캐릭터 그림과 이름은 MIT 적용 대상에서 제외되며, 이용 조건은 [캐릭터 그림 이용 안내](./LICENSE-ASSETS.md)에 명시되어 있습니다.
+소스 코드에는 [MIT-AIR v1.1 라이선스](./LICENSE)가 적용됩니다. 캐릭터 그림과 이름은 MIT-AIR v1.1 적용 대상에서 제외되며, 이용 조건은 [캐릭터 그림 이용 안내](./LICENSE-ASSETS.md)에 명시되어 있습니다.
