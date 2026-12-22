@@ -173,14 +173,14 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.13')
+  assert.equal(manifest.version, '0.4.14')
   const { scripts } = readJson('package.json')
   assert.equal(scripts.typecheck, 'tsc --noEmit')
   assert.equal(scripts.verify, 'node scripts/verify.mjs')
   const [node, preload, loader, runner, ...suites] = scripts.test.trim().split(/\s+/)
   assert.deepEqual([node, preload, loader, runner], ['node', '--import', './tests/support/orca-testing-loader.mjs', '--test'])
   assert.deepEqual(suites.sort(), [
-    'editor/sync.test.ts', 'tests/roster.test.mjs', 'tests/validate-plugin.test.mjs', 'worker/index.test.ts'
+    'editor/sync.test.ts', 'tests/roster.test.mjs', 'tests/validate-plugin.test.mjs', 'tests/workflows.test.mjs', 'worker/index.test.ts'
   ])
   assert.deepEqual(
     (manifest.contributes?.events || []).map((e) => e.on),
@@ -682,7 +682,7 @@ test('icon theme maps only to existing safe SVG files', () => {
 })
 
 test('both frames and the worker avoid network and markup injection, and both frames support motion pauses', () => {
-  const scripts = ['worker/index.ts', 'worker/delegated.ts', 'editor/sync.js',
+  const scripts = ['worker/index.ts', 'worker/delegated.ts', 'worker/workflows.ts', 'editor/sync.js',
     ...['shared', 'scripts', 'tests'].flatMap(filesUnder).filter(rel => /\.(?:m?js|ts)$/.test(rel))]
   const files = [...scripts]
   for (const dir of ['panel', 'editor']) {
@@ -4054,11 +4054,13 @@ function testWorker(name, run) {
   test(name, async (t) => {
     const worker = await import('../worker/index.ts')
     worker.setDelegatedScanner(() => [])
+    worker.setWorkflowScanner(() => new Map())
     try {
       await run(worker, t)
     } finally {
       worker.deactivate()
       worker.setDelegatedScanner(null)
+      worker.setWorkflowScanner(null)
       worker.setPollIntervalMs(null)
       worker.setIdlePollIntervalMs(null)
     }
@@ -4294,6 +4296,7 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.14'))
   assert.ok(readme.includes('## Changes in v0.4.13'))
   assert.ok(readme.includes('## Changes in v0.4.12'))
   assert.ok(!readme.includes('quote the prompt'))

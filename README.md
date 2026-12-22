@@ -2,6 +2,12 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.14
+
+Added zero-network local Claude workflow tracking in the trusted worker (`worker/workflows.ts`), right sidebar, and Main Stage. The scanner reads local session workflow journals, script metadata, and tail-only agent logs under `~/.claude/projects/` without making network requests or executing workflow scripts.
+
+Active and recent workflows appear on the matching Claude agent row with a workflow progress pill (`wf completed/started`), a compact one-line summary bar showing the current phase, running/completed agent counts, last tool, and updated age, and an expandable detail drawer listing workflow phases and per-agent status chips. The worker keeps 3-second active polling while a workflow is running or launched and backs off to 10 seconds when idle. Local file reads enforce strict byte caps (512 KiB journals, 64 KiB metadata and scripts, 64 KiB tail-only agent logs), non-blocking opens, a shared timeout budget, and symlink rejection. When Orca supplies optional host `workingMode` or `children` workflow metadata, the worker merges it with local scan results.
+
 ## Changes in v0.4.13
 
 For unknown workspaces, local scans check unquoted `run-worker.sh` directory labels containing spaces against disk, including when an inline prompt's final word ends in `.txt`, `.md`, `.prompt`, or `.json`. Scans check only absolute paths and `~` paths, skipping relative paths. Each label tries the full path first when it is at most 4096 characters long, then up to 16 leading prefixes (at most 17 checks total) until it finds a directory.
@@ -156,7 +162,7 @@ Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network reque
 - Two 640x1280 (1:2) solo portraits show Snow Princess Miku from crown to boots. In a tall sidebar, the portrait blends into the upper sky below the roster. In a wider panel, the side edges blend into the sky and snow.
 - The inline SVG `#celestial-backdrop` fills the upper sky with a frosted moon halo and stars at night, or sunbeams and cirrus clouds by day. Three aurora ribbons cascade toward Miku's crown. `Auto` follows the Orca theme, and `Night` or `Day` selects a scene manually.
 - Snowfall includes frost crystals and mint musical notes (`♪` / `♫`). Choose `Light`, `Normal` or `Heavy`, or turn snow off.
-- Dispatched Orca workers show a `worker` label and their task title. Click an agent row or activate it with Enter or Space to focus its terminal or workspace. Delegated rows expand to show available process details and a workspace button. Amber marks write access and ice blue marks readonly access.
+- Dispatched Orca workers show a `worker` label and their task title. Click an agent row or activate it with Enter or Space to focus its terminal or workspace. Delegated rows expand to show available process details and a workspace button. Amber marks write access and ice blue marks readonly access. Claude agents running a local workflow show a workflow pill and a toggleable summary bar that opens phase and agent progress details without triggering row focus.
 - On macOS and Linux, the trusted worker checks the local process list at the active and idle intervals above. It detects direct headless CLIs (`codex exec`, `claude -p`, `agy -p`) and `run-worker.sh <engine> <write|readonly> <workdir> <prompt_file>` invocations. A wrapper and its CLI subprocesses appear as one row. Only roster metadata reaches the frames. Windows shows the Orca roster without local process detection.
   - Supported wrapper engines are `codex`, `claude`, `mythos`, `carbon`, `agy-opus`, `agy-sonnet`, `gemini`, `opencode`, `aider` and `amp`.
   - Pass a prompt file path (`<prompt_file>`) to keep prompt words out of folder labels. Shells strip quotes before `execve()`, so `ps` on macOS and Linux does not preserve shell quotes. For unknown workspaces, local scans verify unquoted wrapper labels containing spaces only for absolute paths and `~` paths. For each label, scans try the full path first when it is at most 4096 characters long, then up to 16 leading prefixes (at most 17 checks total). Directory checks share a 500ms timeout budget per scan. If the path is relative, no candidate directory exists, or verification times out, the roster omits the label unless a descendant `codex exec` process narrowed the directory via `-C` or `--cd`.
@@ -181,7 +187,7 @@ npm ci --ignore-scripts
 npm run verify
 ```
 
-Run `npm run typecheck` or `npm test` individually to investigate a failure. Both work from a fresh checkout with the committed Host API declarations and Node test adapter. Local verification also runs `orca plugin validate`, `orca plugin check` and `orca plugin test` when the CLI is on PATH. Use `npm run verify -- --skip-orca` to run only the checks used by CI.
+Run `npm run typecheck` or `npm test` individually to investigate a failure. `npm test` runs all five test suites (roster, plugin validation, workflows, editor sync, and worker). Both work from a fresh checkout with the committed Host API declarations and Node test adapter. Local verification also runs `orca plugin validate`, `orca plugin check` and `orca plugin test` when the CLI is on PATH. Use `npm run verify -- --skip-orca` to run only the checks used by CI.
 
 ## Artwork Notice
 

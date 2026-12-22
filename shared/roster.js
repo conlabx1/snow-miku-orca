@@ -1,6 +1,43 @@
 /** @typedef {Record<string, unknown>} Fields */
 /** @typedef {typeof STATUS_SET[number]} Status */
 /** @typedef {NonNullable<ReturnType<typeof toRow>>} RosterRow */
+/**
+ * @typedef {object} WorkflowAgentSummary
+ * @property {string} agentId
+ * @property {string} label
+ * @property {string | null} phase
+ * @property {string | null} model
+ * @property {'running' | 'completed' | 'failed'} status
+ * @property {string | null} lastTool
+ * @property {number} changedFilesCount
+ * @property {number} updatedAt
+ */
+/**
+ * @typedef {object} WorkflowPhaseSummary
+ * @property {string} title
+ * @property {'completed' | 'running' | 'pending'} status
+ */
+/**
+ * @typedef {object} WorkflowSummary
+ * @property {string} workflowId
+ * @property {string | null} name
+ * @property {string | null} description
+ * @property {'running' | 'completed' | 'launched'} status
+ * @property {string | null} currentPhase
+ * @property {WorkflowPhaseSummary[]} phases
+ * @property {number} startedAgents
+ * @property {number} completedAgents
+ * @property {number} runningAgents
+ * @property {number} lastActivityAt
+ * @property {string | null} lastTool
+ * @property {WorkflowAgentSummary[]} agents
+ */
+/**
+ * @typedef {object} WorkflowDetailEntry
+ * @property {'meta' | 'phase' | 'agent'} kind
+ * @property {string} text
+ * @property {string} [status]
+ */
 
 export const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
 export const STATUS_SET = /** @type {const} */ (['working', 'waiting', 'blocked', 'done']);
@@ -114,6 +151,144 @@ export function agentKey(agent, fallbackIdx) {
   return fallbackIdx === undefined ? '' : 'row:' + fallbackIdx + ':' + (str(agent.title) || str(agent.agent) || 'agent');
 }
 
+/** @param {unknown} value @param {number} maxLen */
+export function cleanWorkflowText(value, maxLen) {
+  if (typeof value !== 'string') return null;
+  const cleaned = value
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen)
+    .trim();
+  return cleaned || null;
+}
+
+/** @param {unknown} value */
+function nonNegInt(value) {
+  return finite(value) && value >= 0 ? Math.trunc(value) : 0;
+}
+
+/** @param {unknown} raw @returns {WorkflowSummary | null} */
+export function sanitizeWorkflow(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = /** @type {Fields} */ (raw);
+  const workflowId = cleanWorkflowText(obj.workflowId, 80);
+  if (!workflowId) return null;
+  const status = obj.status === 'running' || obj.status === 'completed' || obj.status === 'launched' ? obj.status : null;
+  if (!status) return null;
+  /** @type {WorkflowPhaseSummary[]} */
+  const phases = [];
+  if (Array.isArray(obj.phases)) {
+    for (const item of obj.phases) {
+      if (phases.length >= 16) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const p = /** @type {Fields} */ (item);
+      const title = cleanWorkflowText(p.title, 64);
+      const pStatus = p.status === 'completed' || p.status === 'running' || p.status === 'pending' ? p.status : null;
+      if (title && pStatus) phases.push({ title, status: pStatus });
+    }
+  }
+  /** @type {WorkflowAgentSummary[]} */
+  const agents = [];
+  if (Array.isArray(obj.agents)) {
+    for (const item of obj.agents) {
+      if (agents.length >= 16) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const a = /** @type {Fields} */ (item);
+      const agentId = cleanWorkflowText(a.agentId, 80);
+      const aStatus = a.status === 'running' || a.status === 'completed' || a.status === 'failed' ? a.status : null;
+      if (!agentId || !aStatus) continue;
+      agents.push({
+        agentId,
+        label: cleanWorkflowText(a.label, 80) ?? agentId,
+        phase: cleanWorkflowText(a.phase, 64),
+        model: sanitizeModel(a.model),
+        status: aStatus,
+        lastTool: cleanWorkflowText(a.lastTool, 48),
+        changedFilesCount: nonNegInt(a.changedFilesCount),
+        updatedAt: finite(a.updatedAt) && a.updatedAt >= 0 ? a.updatedAt : 0
+      });
+    }
+  }
+  const startedAgents = nonNegInt(obj.startedAgents);
+  const completedAgents = Math.min(startedAgents, nonNegInt(obj.completedAgents));
+  return {
+    workflowId,
+    name: cleanWorkflowText(obj.name, 80),
+    description: cleanWorkflowText(obj.description, 160),
+    status,
+    currentPhase: cleanWorkflowText(obj.currentPhase, 64),
+    phases,
+    startedAgents,
+    completedAgents,
+    runningAgents: Math.max(0, startedAgents - completedAgents),
+    lastActivityAt: finite(obj.lastActivityAt) && obj.lastActivityAt >= 0 ? obj.lastActivityAt : 0,
+    lastTool: cleanWorkflowText(obj.lastTool, 48),
+    agents
+  };
+}
+
+/** @param {number} ts @param {number} now */
+export function formatWorkflowAge(ts, now) {
+  if (!finite(ts) || ts <= 0 || !finite(now)) return '';
+  const sec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (sec < 5) return 'just now';
+  if (sec < 60) return sec + 's ago';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return min + 'm ago';
+  return Math.floor(min / 60) + 'h ' + (min % 60) + 'm ago';
+}
+
+/** @param {WorkflowSummary} wf */
+export function formatWorkflowPillLabel(wf) {
+  return wf.startedAgents > 0 ? 'wf ' + wf.completedAgents + '/' + wf.startedAgents : 'workflow';
+}
+
+/** @param {WorkflowSummary} wf @param {number} now */
+export function formatWorkflowSummary(wf, now) {
+  const parts = [];
+  const headline = wf.currentPhase || wf.name || wf.description;
+  if (headline) parts.push(headline);
+  if (wf.startedAgents > 0) {
+    const count = wf.completedAgents + '/' + wf.startedAgents +
+      (wf.runningAgents > 0 ? ' (' + wf.runningAgents + ' run)' : '');
+    parts.push(count);
+  }
+  if (wf.lastTool) parts.push(wf.lastTool);
+  const age = formatWorkflowAge(wf.lastActivityAt, now);
+  if (age) parts.push(age);
+  return parts.length ? parts.join(' · ') : wf.status;
+}
+
+/** @param {WorkflowSummary} wf @param {number} now @returns {WorkflowDetailEntry[]} */
+export function formatWorkflowDetailEntries(wf, now) {
+  /** @type {WorkflowDetailEntry[]} */
+  const entries = [];
+  if (wf.name || wf.description) {
+    const text = wf.name && wf.description && wf.name !== wf.description
+      ? wf.name + ' · ' + wf.description
+      : (wf.name || wf.description || '');
+    if (text) entries.push({ kind: 'meta', text });
+  }
+  for (const phase of wf.phases) {
+    const prefix = phase.status === 'completed' ? '✓ ' : phase.status === 'running' ? '▸ ' : '○ ';
+    entries.push({ kind: 'phase', text: prefix + phase.title, status: phase.status });
+  }
+  for (const agent of wf.agents.slice(0, 16)) {
+    const parts = [agent.label];
+    const model = modelLabel(agent.model);
+    if (model) parts.push(model);
+    parts.push(agent.status);
+    if (agent.lastTool) parts.push(agent.lastTool);
+    if (agent.changedFilesCount > 0) parts.push('+' + agent.changedFilesCount + ' files');
+    const age = formatWorkflowAge(agent.updatedAt, now);
+    if (age) parts.push(age);
+    entries.push({ kind: 'agent', text: parts.join(' · '), status: agent.status });
+  }
+  return entries;
+}
+
 /** @param {Fields} agent @param {string} id @param {string} [currentWorkspaceId] */
 export function toRow(agent, id, currentWorkspaceId = '') {
   const status = normStatus(agent);
@@ -121,6 +296,7 @@ export function toRow(agent, id, currentWorkspaceId = '') {
   const task = agent.task;
   const taskTitle = str(agent.taskTitle) || (task && typeof task === 'object' && 'title' in task ? str(task.title) : '');
   const isDelegated = agent.isDelegated === true;
+  const workflow = sanitizeWorkflow(agent.workflow);
   return {
     id,
     name: str(agent.title) || str(agent.name) || str(agent.agentType) || str(agent.agent) || 'Agent',
@@ -138,7 +314,8 @@ export function toRow(agent, id, currentWorkspaceId = '') {
     isCurrentWorkspace: agent.isCurrentWorkspace !== false,
     workspaceName: str(agent.workspaceName),
     stateStartedAt: finite(agent.stateStartedAt) ? agent.stateStartedAt : 0,
-    sortTime: finite(agent.stateStartedAt) ? agent.stateStartedAt : finite(agent.receivedAt) ? agent.receivedAt : 0
+    sortTime: finite(agent.stateStartedAt) ? agent.stateStartedAt : finite(agent.receivedAt) ? agent.receivedAt : 0,
+    ...(workflow ? { workflow } : {})
   };
 }
 

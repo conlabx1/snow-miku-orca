@@ -13,10 +13,12 @@ const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 function test(name: string, run: () => Promise<void>) {
   return registerTest(name, async () => {
     main.setDelegatedScanner(() => [])
+    main.setWorkflowScanner(() => new Map())
     try {
       await run()
     } finally {
       main.setDelegatedScanner(null)
+      main.setWorkflowScanner(null)
       main.setPollIntervalMs(null)
     }
   })

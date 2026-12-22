@@ -1,7 +1,11 @@
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import type { HostCallOptions, HostParams, HostResult, JsonValue } from 'orca/host'
-import { EPOCH_MS_THRESHOLD, STATUS_RANK, compareText, formatElapsed, normalizeState, sanitizeModel, trimmed, type Status } from '../shared/roster.js'
+import { EPOCH_MS_THRESHOLD, STATUS_RANK, cleanWorkflowText, compareText, formatElapsed, normalizeState, sanitizeModel, trimmed, type Status } from '../shared/roster.js'
 import { scanLocalDelegatedWorkers, type DelegatedScanner, type DelegatedWorker } from './delegated.ts'
+import {
+  STALE_MS, isPartialWorkflowScan, normalizeWorkspacePath, scanLocalWorkflows, workflowSessionId,
+  type WorkflowScanner, type WorkflowSummary
+} from './workflows.ts'
 
 const MAX_WORKSPACES = 16
 const CONCURRENCY = 4
@@ -20,6 +24,15 @@ type Workspace = Partial<WorkspaceList['workspaces'][number]> & {
   isChildWorktree?: boolean
 }
 type Target = Workspace & { isCurrentWorkspace: boolean }
+type HostWorkflowChild = {
+  id?: string
+  providerId?: string
+  kind?: string
+  description?: string
+  state?: string
+  operation?: { toolName?: string } | null
+  observedAt?: number
+}
 type RawAgent = HostResult<'agents.list'>['agents'][number] & {
   model?: string | null
   modelId?: string | null
@@ -27,6 +40,8 @@ type RawAgent = HostResult<'agents.list'>['agents'][number] & {
   isWorker?: boolean
   dispatched?: boolean
   parentSessionId?: string
+  workingMode?: string | null
+  children?: HostWorkflowChild[] | null
 }
 type State = Status
 type Item = NonNullable<ReturnType<typeof normalizeAgent>> & {
@@ -37,6 +52,7 @@ type Item = NonNullable<ReturnType<typeof normalizeAgent>> & {
   workerModel?: DelegatedWorker['model']
   workerSource?: DelegatedWorker['source']
   shortPath?: DelegatedWorker['shortPath']
+  workflow?: WorkflowSummary
 }
 type Snapshot = Awaited<ReturnType<typeof collectRoster>>['snapshot']
 type PreviousItem = Pick<Item, 'state' | 'stateStartedAt' | 'workspaceName'> & {
@@ -60,13 +76,21 @@ type WorkerState = {
   notifiedAt: Map<string, number>
 }
 
+const defaultWorkflowScanner: WorkflowScanner = (paths, signal) =>
+  scanLocalWorkflows(paths, signal ? { signal } : undefined)
+
 let active: WorkerState | undefined
 let delegatedScanner: DelegatedScanner = scanLocalDelegatedWorkers
+let workflowScanner: WorkflowScanner = defaultWorkflowScanner
 let pollIntervalMs = 3000
 let idlePollIntervalMs: number | null = null
 
 export function setDelegatedScanner(scanner?: DelegatedScanner | null): void {
   delegatedScanner = scanner ?? scanLocalDelegatedWorkers
+}
+
+export function setWorkflowScanner(scanner?: WorkflowScanner | null): void {
+  workflowScanner = scanner ?? defaultWorkflowScanner
 }
 
 export function setPollIntervalMs(ms?: number | null): void {
@@ -208,23 +232,214 @@ function compareItems(a: Item, b: Item): number {
     compareText(a.id, b.id)
 }
 
+function isAbortError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' &&
+    (('name' in error && error.name === 'AbortError') ||
+      ('code' in error && (error.code === 'cancelled' || error.code === 'ABORT_ERR'))))
+}
+
 async function scanDelegated(paths: string[], signal?: AbortSignal) {
   try {
     return await delegatedScanner(paths, signal)
   } catch (error) {
     checkAbort(signal)
-    if (error && typeof error === 'object' &&
-      (('name' in error && error.name === 'AbortError') ||
-        ('code' in error && (error.code === 'cancelled' || error.code === 'ABORT_ERR')))) throw error
+    if (isAbortError(error)) throw error
     return null
   }
+}
+
+type WorkflowMap = Map<string, WorkflowSummary[]>
+
+async function scanWorkflows(orca: OrcaWorkerApi, paths: string[], signal?: AbortSignal): Promise<WorkflowMap | null> {
+  try {
+    const result = await workflowScanner(paths, signal)
+    return result instanceof Map ? result : new Map()
+  } catch (error) {
+    checkAbort(signal)
+    if (isAbortError(error)) throw error
+    orca.log?.(`Workflow scan failed: ${String(error)}`)
+    return null
+  }
+}
+
+function observedAt(child: HostWorkflowChild): number {
+  const at = child.observedAt
+  return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : 0
+}
+
+function hostWorkflowChild(raw: RawAgent): HostWorkflowChild | null {
+  if (!Array.isArray(raw.children)) return null
+  let best: HostWorkflowChild | null = null
+  let bestAt = -1
+  for (const child of raw.children) {
+    if (!child || typeof child !== 'object' || child.kind !== 'workflow') continue
+    const at = observedAt(child)
+    if (!best || at >= bestAt) {
+      best = child
+      bestAt = at
+    }
+  }
+  return best
+}
+
+function hostStatus(child: HostWorkflowChild): WorkflowSummary['status'] {
+  const state = trimmed(child.state)?.toLowerCase()
+  if (state === 'failed' || normalizeState(state) === 'done') return 'completed'
+  return state === 'launched' ? 'launched' : 'running'
+}
+
+function finishWorkflow(local: WorkflowSummary): WorkflowSummary {
+  return {
+    ...local, status: 'completed', completedAgents: local.startedAgents, runningAgents: 0,
+    agents: local.agents.map(a => a.status === 'running' ? { ...a, status: 'completed' } : a),
+    phases: local.phases.map(p => p.status === 'running' ? { ...p, status: 'completed' } : p)
+  }
+}
+
+function mergeWorkflow(local: WorkflowSummary | undefined, raw: RawAgent, now: number): WorkflowSummary | undefined {
+  const child = hostWorkflowChild(raw)
+  if (!child) return local
+  const at = observedAt(child)
+  const status = hostStatus(child)
+  if (at > 0 && now - at > STALE_MS[status]) return local
+  const description = cleanWorkflowText(child.description, 160)
+  const lastTool = cleanWorkflowText(child.operation?.toolName, 48)
+  if (local) {
+    let merged = local
+    if (at > local.lastActivityAt) {
+      if (status === 'completed') merged = finishWorkflow(local)
+      else if (local.status === 'completed') {
+        const runningAgents = status === 'running' ? 1 : 0
+        const startedAgents = Math.max(local.startedAgents, runningAgents)
+        merged = { ...local, status, startedAgents, runningAgents, completedAgents: startedAgents - runningAgents }
+      }
+    }
+    return {
+      ...merged, description: local.description ?? description,
+      lastActivityAt: Math.max(local.lastActivityAt, at),
+      lastTool: lastTool && at >= local.lastActivityAt ? lastTool : (local.lastTool ?? lastTool)
+    }
+  }
+  const idPart = trimmed(raw.sessionId) || trimmed(raw.terminalId) || 'workflow'
+  return {
+    workflowId: 'host:' + idPart, name: null, description, status, currentPhase: null, phases: [],
+    startedAgents: status === 'launched' ? 0 : 1,
+    completedAgents: status === 'completed' ? 1 : 0,
+    runningAgents: status === 'running' ? 1 : 0,
+    lastActivityAt: at, lastTool, agents: []
+  }
+}
+
+function displayWorkflowSignature(items: Item[]): string {
+  return JSON.stringify(items.filter(item => item.workflow)
+    .sort((a, b) => compareText(a.id, b.id)).map(item => [item.id, item.workflow]))
+}
+
+function workflowMapSignature(map: WorkflowMap): string {
+  return JSON.stringify([...map.keys()].sort(compareText).map(key =>
+    [key, map.get(key)?.map(wf => [workflowSessionId(wf), wf])]))
+}
+
+function isActiveWorkflow(wf: WorkflowSummary): boolean {
+  return wf.status === 'running' || wf.status === 'launched'
+}
+
+type AgentMeta = { raw: RawAgent; workspaceKey: string | null }
+type WorkflowTarget = { item: Item; raw: RawAgent; workspaceKey: string }
+
+function workflowKey(wf: WorkflowSummary): string {
+  return `${workflowSessionId(wf) ?? ''}:${wf.workflowId}`
+}
+
+function pruneStaleWorkflows(map: WorkflowMap, now: number): WorkflowMap {
+  const live: WorkflowMap = new Map()
+  for (const [path, list] of map) {
+    const kept = list.filter(wf => now - wf.lastActivityAt <= STALE_MS[wf.status])
+    if (kept.length) live.set(path, kept)
+  }
+  return live
+}
+
+function mergePartialWorkflows(scanned: WorkflowMap, fallback: WorkflowMap | undefined, now: number): WorkflowMap {
+  const merged = pruneStaleWorkflows(fallback ?? new Map(), now)
+  for (const [path, list] of scanned) {
+    const entries = new Map((merged.get(path) ?? []).map(wf => [workflowKey(wf), wf]))
+    for (const wf of list) entries.set(workflowKey(wf), wf)
+    if (entries.size) merged.set(path, [...entries.values()])
+  }
+  return merged
+}
+
+function resolveWorkflows(scanned: WorkflowMap | null, fallback: WorkflowMap | undefined, now: number) {
+  if (scanned === null) return pruneStaleWorkflows(fallback ?? new Map(), now)
+  return isPartialWorkflowScan(scanned) ? mergePartialWorkflows(scanned, fallback, now) : scanned
+}
+
+function attachWorkflows(byId: Map<string, Item>, agentMeta: Map<string, AgentMeta>, scanned: WorkflowMap, now: number) {
+  const claimedSessionIds = new Set<string>(), globalConsumed = new Set<string>()
+  const targets: WorkflowTarget[] = []
+  const claude = new Map<Item, RawAgent>()
+  const counts = new Map<string, number>()
+  for (const [id, { raw, workspaceKey }] of agentMeta) {
+    const item = byId.get(id)
+    if (!item || item.isDelegated || !/claude/i.test(item.agent ?? '')) continue
+    claude.set(item, raw)
+    if (item.sessionId) claimedSessionIds.add(item.sessionId)
+    if (!workspaceKey) continue
+    targets.push({ item, raw, workspaceKey })
+    counts.set(workspaceKey, (counts.get(workspaceKey) ?? 0) + 1)
+  }
+
+  function assign({ item, workspaceKey }: WorkflowTarget, exact = false) {
+    if (item.workflow) return
+    const candidates = scanned.get(workspaceKey)?.filter(wf => {
+      if (globalConsumed.has(workflowKey(wf))) return false
+      const sid = workflowSessionId(wf)
+      if (exact) return !!sid && sid === item.sessionId
+      return !sid || sid === item.sessionId || !claimedSessionIds.has(sid)
+    })
+    const match = candidates?.find(isActiveWorkflow) ?? candidates?.[0]
+    if (!match) return
+    globalConsumed.add(workflowKey(match))
+    item.workflow = match
+  }
+
+  for (const t of targets) if (t.item.sessionId) assign(t, true)
+  for (const t of targets) if (t.raw.workingMode === 'monitoring' || hostWorkflowChild(t.raw)) assign(t)
+  for (const t of targets) if (t.item.state === 'working') assign(t)
+  for (const t of targets) if (counts.get(t.workspaceKey) === 1) assign(t)
+  return attachHostWorkflows(claude, now)
+}
+
+function attachHostWorkflows(claude: Map<Item, RawAgent>, now: number) {
+  const hostItems = new Set<Item>(), localItems = new Set<Item>()
+  const consumedHostIds = new Set<string>()
+  const ordered = [...claude].sort(([a], [b]) => Number(!!b.workflow) - Number(!!a.workflow) || compareText(a.id, b.id))
+  for (const [item, raw] of ordered) {
+    const local = item.workflow
+    if (local && isActiveWorkflow(local)) localItems.add(item)
+    const child = hostWorkflowChild(raw)
+    if (!child) continue
+    const key = child.id || child.providerId || ('host:' + (trimmed(raw.sessionId) || trimmed(raw.terminalId) || item.id))
+    if (!local && consumedHostIds.has(key)) continue
+    const merged = mergeWorkflow(local, raw, now)
+    if (!merged || merged === local) continue
+    item.workflow = merged
+    hostItems.add(item)
+    consumedHostIds.add(key)
+  }
+  return { hostItems, localItems }
 }
 
 function delegatedSignature(workers: DelegatedWorker[]): string {
   return workers.map(w => `${w.id}:${w.engine}:${w.mode ?? ''}:${w.model ?? ''}:${w.folderName ?? ''}`).join('|')
 }
 
-async function collectRoster(orca: OrcaWorkerApi, signal?: AbortSignal) {
+type PollScan = { paths: string[]; workers: DelegatedWorker[]; workflows: WorkflowMap | null }
+
+async function collectRoster(
+  orca: OrcaWorkerApi, signal?: AbortSignal, fallbackWorkflows?: WorkflowMap, pollScan?: PollScan
+) {
   checkAbort(signal)
   const options = signal ? { signal } : undefined
   const [context, list] = await Promise.all([
@@ -235,6 +450,7 @@ async function collectRoster(orca: OrcaWorkerApi, signal?: AbortSignal) {
   const { currentWorkspace, current, paths, targets, truncated } = selectTargets(context, list)
   const lastWorkspacePaths = [...paths.keys()]
   const byId = new Map<string, Item>()
+  const agentMeta = new Map<string, AgentMeta>()
   let next = 0
   let failedTargets = 0
   async function collect() {
@@ -247,18 +463,28 @@ async function collectRoster(orca: OrcaWorkerApi, signal?: AbortSignal) {
       })
       if (failed) failedTargets++
       checkAbort(signal)
+      const workspaceKey = target.path ? normalizeWorkspacePath(target.path) || null : null
       rows.forEach((raw, index) => {
         const item = normalizeAgent(raw, index, target)
-        if (item && !byId.has(item.id)) byId.set(item.id, item)
+        if (item && !byId.has(item.id)) {
+          byId.set(item.id, item)
+          agentMeta.set(item.id, { raw, workspaceKey })
+        }
       })
     }
   }
   const reads = orca.host.has('agents.list') ? Math.min(CONCURRENCY, targets.length) : 0
-  const [scannedWorkers] = await Promise.all([
-    scanDelegated(lastWorkspacePaths, signal),
+  const reuse = pollScan && pollScan.paths.length === lastWorkspacePaths.length &&
+    pollScan.paths.every((path, i) => path === lastWorkspacePaths[i])
+  const [scannedWorkers, scannedWorkflows] = await Promise.all([
+    reuse ? pollScan.workers : scanDelegated(lastWorkspacePaths, signal),
+    reuse ? pollScan.workflows : scanWorkflows(orca, lastWorkspacePaths, signal),
     Promise.all(Array.from({ length: reads }, collect))
   ])
   checkAbort(signal)
+  const now = Date.now()
+  const lastWorkflowMap = resolveWorkflows(scannedWorkflows, fallbackWorkflows, now)
+  const { hostItems, localItems } = attachWorkflows(byId, agentMeta, lastWorkflowMap, now)
   const workers = scannedWorkers ?? []
   const workspacesByPath = [...paths].map(([path, ws]) => ({
     path: path.normalize('NFC').replace(/\/+$/, '') || '/', ws
@@ -294,9 +520,17 @@ async function collectRoster(orca: OrcaWorkerApi, signal?: AbortSignal) {
     }
   }
   const degraded = scannedWorkers === null || (targets.length > 0 && failedTargets === targets.length)
-  const snapshot = { updatedAt: Date.now(), currentWorkspace, items, counts, truncated, degraded }
-  return { snapshot, lastWorkspacePaths, lastDelegatedSignature: delegatedSignature(workers),
-    delegatedScanFailed: scannedWorkers === null }
+  const activeItems = items.filter(item => item.workflow && isActiveWorkflow(item.workflow))
+  const snapshot = { updatedAt: now, currentWorkspace, items, counts, truncated, degraded }
+  return {
+    snapshot, lastWorkspacePaths, lastWorkflowMap,
+    lastDelegatedSignature: delegatedSignature(workers),
+    lastWorkflowSignature: workflowMapSignature(lastWorkflowMap),
+    lastDisplayWorkflowSignature: displayWorkflowSignature(items),
+    hasActiveLocalWorkflow: activeItems.some(item => localItems.has(item)),
+    hasActiveHostWorkflow: activeItems.some(item => hostItems.has(item)),
+    delegatedScanFailed: scannedWorkers === null
+  }
 }
 
 export async function buildRosterSnapshot(orca: OrcaWorkerApi, signal?: AbortSignal) {
@@ -481,10 +715,27 @@ export default function activate(orca: OrcaWorkerApi): void {
   let readSequence = 0
   let cachedSequence = 0
   let hasActiveDelegated = false
+  let hasActiveLocalWorkflow = false
+  let hasActiveHostWorkflow = false
+
+  function needsActivePoll() {
+    return hasActiveDelegated || hasActiveLocalWorkflow || hasActiveHostWorkflow
+  }
 
   function syncStatusBarAndNotifications(snapshot: Snapshot) {
     updateStatusBar(orca, state, snapshot)
     syncNotifications(orca, state, snapshot)
+  }
+
+  function cacheRoster(result: Awaited<ReturnType<typeof collectRoster>>, sequence: number) {
+    const prevActive = needsActivePoll()
+    last = result
+    cachedSequence = sequence
+    if (!result.delegatedScanFailed) hasActiveDelegated = result.lastDelegatedSignature.length > 0
+    hasActiveLocalWorkflow = result.hasActiveLocalWorkflow
+    hasActiveHostWorkflow = result.hasActiveHostWorkflow
+    if (needsActivePoll() !== prevActive && state.pollTimer) schedulePoll()
+    syncStatusBarAndNotifications(result.snapshot)
   }
 
   async function readSnapshot(signal?: AbortSignal, fromPanel = false) {
@@ -493,20 +744,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     pendingReads++
     state.poll?.abort()
     try {
-      const result = await collectRoster(orca, signal)
+      const result = await collectRoster(orca, signal, last?.lastWorkflowMap)
       if (!state.disposed && state.epoch === epoch) await ensureSettings(orca, state)
       checkAbort(signal)
       if (state.disposed || state.epoch !== epoch) return result.snapshot
       if (last && sequence < cachedSequence) return last.snapshot
-      const changed = last && last.lastDelegatedSignature !== result.lastDelegatedSignature
-      last = result
-      cachedSequence = sequence
-      const running = result.lastDelegatedSignature.length > 0
-      if (!result.delegatedScanFailed && running !== hasActiveDelegated) {
-        hasActiveDelegated = running
-        if (state.pollTimer) schedulePoll()
-      }
-      syncStatusBarAndNotifications(result.snapshot)
+      const changed = last && (last.lastDelegatedSignature !== result.lastDelegatedSignature ||
+        last.lastWorkflowSignature !== result.lastWorkflowSignature ||
+        last.lastDisplayWorkflowSignature !== result.lastDisplayWorkflowSignature)
+      cacheRoster(result, sequence)
       // A panel read can discover a transition before the poll. Update the other frame too.
       if (fromPanel && changed) orca.panels.post('roster.updated', result.snapshot)
       return result.snapshot
@@ -539,7 +785,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   function schedulePoll() {
     clearTimeout(state.pollTimer)
-    state.pollTimer = setTimeout(poll, hasActiveDelegated ? pollIntervalMs : effectiveIdlePollMs())
+    state.pollTimer = setTimeout(poll, needsActivePoll() ? pollIntervalMs : effectiveIdlePollMs())
     state.pollTimer.unref?.()
   }
 
@@ -550,11 +796,31 @@ export default function activate(orca: OrcaWorkerApi): void {
       const epoch = state.epoch
       const controller = new AbortController()
       state.poll = controller
-      const workers = await delegatedScanner(last?.lastWorkspacePaths ?? [], controller.signal)
-      if (state.disposed || controller.signal.aborted || state.epoch !== epoch) return
-      const signature = delegatedSignature(workers)
-      hasActiveDelegated = signature.length > 0
-      if (!last || last.delegatedScanFailed || signature !== last.lastDelegatedSignature) scheduleRefresh()
+      const baseline = cachedSequence
+      const isCurrent = () => !state.disposed && !controller.signal.aborted &&
+        state.epoch === epoch && cachedSequence === baseline
+      const paths = last?.lastWorkspacePaths ?? []
+      const [workers, workflows] = await Promise.all([
+        delegatedScanner(paths, controller.signal),
+        scanWorkflows(orca, paths, controller.signal)
+      ])
+      if (!isCurrent()) return
+      const current = resolveWorkflows(workflows, last?.lastWorkflowMap, Date.now())
+      if (!last || last.delegatedScanFailed || delegatedSignature(workers) !== last.lastDelegatedSignature ||
+          workflowMapSignature(current) !== last.lastWorkflowSignature) {
+        scheduleRefresh()
+        return
+      }
+      if (!hasActiveHostWorkflow) return
+      const prevDisplaySig = last.lastDisplayWorkflowSignature
+      const prevDelegatedSig = last.lastDelegatedSignature
+      const sequence = ++readSequence
+      const result = await collectRoster(orca, controller.signal, last.lastWorkflowMap, { paths, workers, workflows })
+      if (!isCurrent()) return
+      cacheRoster(result, sequence)
+      if (result.lastDisplayWorkflowSignature !== prevDisplaySig || result.lastDelegatedSignature !== prevDelegatedSig) {
+        orca.panels.post('roster.updated', result.snapshot)
+      }
     } catch {
       // The next poll retries. Keep the last displayed roster on a failed poll.
     } finally {

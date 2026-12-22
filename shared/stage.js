@@ -1,7 +1,8 @@
 import { normalizeHudOpacity, normalizeRosterHeight } from '../editor/sync.js';
 import {
   EPOCH_MS_THRESHOLD, MOOD_LABEL, agentKey, collectRows, computeMood, emptyMessage, finite,
-  formatDelegatedDetailLabels, formatElapsedSince, listFrom, mergeDefined, mergeStatus,
+  formatDelegatedDetailLabels, formatElapsedSince, formatWorkflowDetailEntries,
+  formatWorkflowPillLabel, formatWorkflowSummary, listFrom, mergeDefined, mergeStatus,
   modelLabel, normStatus, statusPatch, str, subtitleDetailText, workspaceIdOf
 } from './roster.js';
 
@@ -25,6 +26,11 @@ import {
  * @property {HTMLElement} [subtitle]
  * @property {HTMLElement} [modelChip]
  * @property {HTMLElement} [taskText]
+ * @property {HTMLElement} [workflowPill]
+ * @property {HTMLButtonElement} [workflowBar]
+ * @property {HTMLElement} [workflowText]
+ * @property {HTMLElement} [workflowChevron]
+ * @property {Cleanup[]} [workflowCleanup]
  * @property {{el: HTMLElement, chips: HTMLElement[], jump?: HTMLButtonElement, cleanup: Cleanup[]} | null} [detail]
  */
 /** @typedef {{items: Fields[], currentWorkspace?: Fields | null, degraded?: boolean}} Snapshot */
@@ -65,6 +71,8 @@ export function mountStage(window, document, {
   const rowNodes = new Map();
   /** @type {Set<string>} */
   const expandedDelegated = new Set();
+  /** @type {Set<string>} */
+  const expandedWorkflows = new Set();
   /** @type {HTMLElement | undefined} */
   let emptyRow;
   /** @type {number | null} */
@@ -535,29 +543,57 @@ export function mountStage(window, document, {
     rec.detail = null;
   }
 
-  /** @param {RowNodes} rec @param {RosterRow} r */
-  function updateDetail(rec, r) {
+  /** @param {RowNodes} rec */
+  function clearWorkflowBar(rec) {
+    if (rec.workflowCleanup) {
+      for (const cleanup of rec.workflowCleanup) cleanup();
+      rec.workflowCleanup = undefined;
+    }
+    rec.workflowBar = undefined;
+    rec.workflowText = undefined;
+    rec.workflowChevron = undefined;
+  }
+
+  /** @param {RowNodes} rec @param {RosterRow} r @param {number} now @param {boolean} showDelegated @param {boolean} showWorkflow */
+  function updateDetail(rec, r, now, showDelegated, showWorkflow) {
     if (!rec.detail) rec.detail = { el: element('div', 'agent-detail'), chips: [], cleanup: [] };
     const detail = rec.detail;
-    const labels = formatDelegatedDetailLabels(r);
-    const nodes = labels.map((text, i) => {
-      const chip = detail.chips[i] ||= element('span', 'detail-chip');
-      label(chip, text);
-      return chip;
-    });
-    if (r.workspaceId && hasWorkerBridge()) {
-      if (!detail.jump) {
-        detail.jump = element('button', 'detail-jump');
-        detail.jump.type = 'button';
-        detail.jump.textContent = 'Open workspace';
-        listen(detail.jump, 'click', event => {
-          event?.stopPropagation?.();
-          if (!disposed && rec.row.workspaceId) {
-            safe(() => orca?.plugin.request('roster.focus', { workspaceId: rec.row.workspaceId }));
-          }
-        }, detail.cleanup);
+    /** @type {Element[]} */
+    const nodes = [];
+    let chipIdx = 0;
+    if (showDelegated) {
+      for (const text of formatDelegatedDetailLabels(r)) {
+        const chip = detail.chips[chipIdx++] ||= element('span', 'detail-chip');
+        chip.className = 'detail-chip';
+        label(chip, text);
+        nodes.push(chip);
       }
-      nodes.push(detail.jump);
+      if (r.workspaceId && hasWorkerBridge()) {
+        if (!detail.jump) {
+          detail.jump = element('button', 'detail-jump');
+          detail.jump.type = 'button';
+          detail.jump.textContent = 'Open workspace';
+          listen(detail.jump, 'click', event => {
+            event?.stopPropagation?.();
+            if (!disposed && rec.row.workspaceId) {
+              safe(() => orca?.plugin.request('roster.focus', { workspaceId: rec.row.workspaceId }));
+            }
+          }, detail.cleanup);
+        }
+        nodes.push(detail.jump);
+      }
+    }
+    if (showWorkflow && r.workflow) {
+      for (const entry of formatWorkflowDetailEntries(r.workflow, now)) {
+        const chip = detail.chips[chipIdx++] ||= element('span', 'detail-chip');
+        chip.className = entry.kind === 'meta'
+          ? 'detail-chip wf-meta'
+          : entry.kind === 'phase'
+            ? 'detail-chip wf-phase-' + (entry.status || 'pending')
+            : 'detail-chip wf-agent-' + (entry.status || 'completed');
+        label(chip, entry.text);
+        nodes.push(chip);
+      }
     }
     reconcileChildren(detail.el, nodes);
     return detail.el;
@@ -566,28 +602,44 @@ export function mountStage(window, document, {
   /** @param {RowNodes} rec @param {number} now */
   function updateElapsed(rec, now) {
     const r = rec.row;
-    if (r.stateStartedAt <= EPOCH_MS_THRESHOLD) return;
-    if (r.isDelegated) {
-      const text = subtitleDetailText(r, now);
-      if (rec.subtitleMode === 'parts' && rec.taskText) label(rec.taskText, text);
-      else if (rec.subtitle) label(rec.subtitle, text);
-    } else if (r.status !== 'done' && rec.elapsed) label(rec.elapsed, formatElapsedSince(r.stateStartedAt, now));
+    if (r.stateStartedAt > EPOCH_MS_THRESHOLD) {
+      if (r.isDelegated) {
+        const text = subtitleDetailText(r, now);
+        if (rec.subtitleMode === 'parts' && rec.taskText) label(rec.taskText, text);
+        else if (rec.subtitle) label(rec.subtitle, text);
+      } else if (r.status !== 'done' && rec.elapsed) label(rec.elapsed, formatElapsedSince(r.stateStartedAt, now));
+    }
+    if (r.workflow && rec.workflowBar && rec.workflowText) {
+      const summary = formatWorkflowSummary(r.workflow, now);
+      label(rec.workflowText, summary);
+      rec.workflowBar.title = summary;
+      if (expandedWorkflows.has(r.id) && rec.detail) {
+        updateDetail(rec, r, now, expandedDelegated.has(r.id), true);
+      }
+    }
   }
 
   /** @param {RowNodes} rec @param {RosterRow} r @param {number} now */
   function updateRow(rec, r, now) {
+    if (rec.row.workflow?.workflowId !== r.workflow?.workflowId) expandedWorkflows.delete(r.id);
     rec.row = r;
     const actionable = r.isDelegated || Boolean(hasWorkerBridge() && (r.terminalId || r.workspaceId));
     const mode = r.workerMode === 'write' || r.workerMode === 'readonly' ? ' mode-' + r.workerMode : '';
     if (!r.isDelegated) expandedDelegated.delete(r.id);
-    const expanded = expandedDelegated.has(r.id);
+    if (!r.workflow) {
+      expandedWorkflows.delete(r.id);
+      clearWorkflowBar(rec);
+    }
+    const delegatedExpanded = expandedDelegated.has(r.id);
+    const wfExpanded = Boolean(r.workflow && expandedWorkflows.has(r.id));
+    const expanded = delegatedExpanded || wfExpanded;
     rec.li.className = 'agent-row' + (r.isWorker ? ' is-worker' : '') +
       (r.isDelegated ? ' is-delegated' : '') + (r.isCurrentWorkspace ? '' : ' is-remote') + mode +
       (actionable ? ' is-actionable' : '') + (expanded ? ' is-expanded' : '');
     rec.li.tabIndex = actionable ? 0 : -1;
     if (actionable) rec.li.setAttribute('role', 'button');
     else rec.li.removeAttribute?.('role');
-    if (r.isDelegated) rec.li.setAttribute('aria-expanded', String(expanded));
+    if (r.isDelegated) rec.li.setAttribute('aria-expanded', String(delegatedExpanded));
     else rec.li.removeAttribute?.('aria-expanded');
     label(rec.name, r.name);
     const chips = [rec.name];
@@ -601,6 +653,12 @@ export function mountStage(window, document, {
       rec.workspace ||= element('span', 'pill pill-ws');
       label(rec.workspace, r.workspaceName);
       chips.push(rec.workspace);
+    }
+    if (r.workflow) {
+      rec.workflowPill ||= element('span', 'pill pill-workflow');
+      rec.workflowPill.className = 'pill pill-workflow' + (r.workflow.status === 'running' ? ' is-wf-running' : '');
+      label(rec.workflowPill, formatWorkflowPillLabel(r.workflow));
+      chips.push(rec.workflowPill);
     }
     rec.status.className = 'pill status-' + r.status;
     label(rec.status, r.status);
@@ -647,8 +705,32 @@ export function mountStage(window, document, {
       }
       rec.subtitleMode = 'none';
     }
+    if (r.workflow) {
+      if (!rec.workflowBar) {
+        rec.workflowBar = element('button', 'agent-workflow');
+        rec.workflowBar.type = 'button';
+        rec.workflowText = element('span', 'agent-workflow-text');
+        rec.workflowChevron = element('span', 'agent-workflow-chevron');
+        rec.workflowChevron.setAttribute('aria-hidden', 'true');
+        rec.workflowChevron.textContent = '▾';
+        reconcileChildren(rec.workflowBar, [rec.workflowText, rec.workflowChevron]);
+        rec.workflowCleanup = [];
+        listen(rec.workflowBar, 'click', event => {
+          event?.stopPropagation?.();
+          if (disposed || !rec.row.workflow) return;
+          if (expandedWorkflows.has(rec.row.id)) expandedWorkflows.delete(rec.row.id);
+          else expandedWorkflows.add(rec.row.id);
+          updateRow(rec, rec.row, Date.now());
+        }, rec.workflowCleanup);
+      }
+      rec.workflowBar.setAttribute('aria-expanded', String(wfExpanded));
+      const summary = formatWorkflowSummary(r.workflow, now);
+      if (rec.workflowText) label(rec.workflowText, summary);
+      rec.workflowBar.title = summary;
+      children.push(rec.workflowBar);
+    }
     updateElapsed(rec, now);
-    if (expanded) children.push(updateDetail(rec, r));
+    if (delegatedExpanded || wfExpanded) children.push(updateDetail(rec, r, now, delegatedExpanded, wfExpanded));
     else clearDetail(rec);
     reconcileChildren(rec.li, children);
   }
@@ -656,8 +738,10 @@ export function mountStage(window, document, {
   /** @param {RowNodes} rec */
   function discardRow(rec) {
     clearDetail(rec);
+    clearWorkflowBar(rec);
     for (const cleanup of rec.cleanup) cleanup();
     expandedDelegated.delete(rec.row.id);
+    expandedWorkflows.delete(rec.row.id);
     rowNodes.delete(rec.row.id);
   }
 

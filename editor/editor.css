@@ -25,6 +25,11 @@
   --write-edge: #cb995f;
   --read-ink: #c7edff;
   --read-edge: #69adcd;
+  --wf-ink: #d5f9f2;
+  --wf-edge: #57e0cc;
+  --wf-wash: rgb(87 224 204 / 16%);
+  --wf-fail-ink: #ffd1d1;
+  --wf-fail-edge: #e47979;
 }
 
 body.theme-light {
@@ -52,6 +57,11 @@ body.theme-light, #stage.scene-day #hud.is-hud-clear {
   --write-edge: #a46c35;
   --read-ink: #184f6a;
   --read-edge: #477f9c;
+  --wf-ink: #0d5c55;
+  --wf-edge: #1e8f85;
+  --wf-wash: rgb(23 102 95 / 12%);
+  --wf-fail-ink: #8a1f1f;
+  --wf-fail-edge: #c24b4b;
 }
 
 * { box-sizing: border-box; }
@@ -425,6 +435,92 @@ body.is-resizing { cursor: ns-resize; user-select: none; }
 }
 .detail-jump { background: var(--wash); color: var(--ink); }
 .detail-jump:hover { border-color: var(--mint); }
+
+.agent-row .pill-workflow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--wf-ink);
+  background: var(--wf-wash);
+  border-color: var(--wf-edge);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.agent-row .pill-workflow.is-wf-running::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--wf-edge);
+  animation: worker-pulse 2s ease-in-out infinite;
+}
+.agent-workflow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+  text-align: left;
+}
+.agent-workflow:hover {
+  border-color: var(--wf-edge);
+  color: var(--ink);
+}
+.agent-workflow:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 1px;
+}
+.agent-workflow-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-workflow-chevron {
+  flex: none;
+  font-size: 9px;
+  line-height: 1;
+  transition: transform 160ms ease;
+}
+.agent-workflow[aria-expanded="true"] .agent-workflow-chevron {
+  transform: rotate(180deg);
+}
+.detail-chip.wf-meta {
+  color: var(--ink);
+  background: var(--wash);
+}
+.detail-chip.wf-phase-running {
+  color: var(--wf-ink);
+  background: var(--wf-wash);
+  border-color: var(--wf-edge);
+  font-weight: 600;
+}
+.detail-chip.wf-phase-completed {
+  color: var(--ink);
+  border-color: var(--delegated-edge);
+}
+.detail-chip.wf-phase-pending {
+  color: var(--muted);
+  opacity: 0.78;
+}
+.detail-chip.wf-agent-running {
+  color: var(--wf-ink);
+  background: var(--wf-wash);
+  border-color: var(--wf-edge);
+}
+.detail-chip.wf-agent-failed {
+  color: var(--wf-fail-ink);
+  border-color: var(--wf-fail-edge);
+}
 .pill-workers, .agent-row .pill-delegated {
   color: var(--delegated-ink);
   background: linear-gradient(110deg, rgb(86 202 220 / 22%), rgb(157 142 216 / 18%));

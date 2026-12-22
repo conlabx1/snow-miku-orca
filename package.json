@@ -3,7 +3,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./tests/support/orca-testing-loader.mjs --test tests/roster.test.mjs tests/validate-plugin.test.mjs editor/sync.test.ts worker/index.test.ts",
+    "test": "node --import ./tests/support/orca-testing-loader.mjs --test tests/roster.test.mjs tests/validate-plugin.test.mjs tests/workflows.test.mjs editor/sync.test.ts worker/index.test.ts",
     "verify": "node scripts/verify.mjs"
   },
   "devDependencies": {
