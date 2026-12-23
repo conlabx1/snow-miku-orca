@@ -173,7 +173,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.equal(manifest.execution, 'trusted-worker')
   assert.equal(manifest.main, 'worker/index.ts')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)), 'Worker entry must exist')
-  assert.equal(manifest.version, '0.4.14')
+  assert.equal(manifest.version, '0.4.15')
   const { scripts } = readJson('package.json')
   assert.equal(scripts.typecheck, 'tsc --noEmit')
   assert.equal(scripts.verify, 'node scripts/verify.mjs')
@@ -207,8 +207,16 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
     assert.ok(assetLicense.includes(credit), `LICENSE-ASSETS.md must include ${credit}`)
   }
 
-  assert.equal(manifest.contributes?.themes?.length, 4)
-  assert.equal(manifest.contributes?.terminalThemes?.length, 4)
+  const themeTitles = [
+    ['snow-miku-dark', 'Snow Miku Dark'],
+    ['snow-miku-light', 'Snow Miku Light'],
+    ['snow-miku-soft-glacier', 'Snow Miku Soft Glacier'],
+    ['snow-miku-aurora', 'Snow Miku Aurora'],
+    ['snow-miku-high-contrast', 'Snow Miku High Contrast']
+  ]
+  for (const [key, dir] of [['themes', 'themes'], ['terminalThemes', 'terminal']]) {
+    assert.deepEqual(manifest.contributes?.[key], themeTitles.map(([id, title]) => ({ id, title, path: `${dir}/${id}.json` })))
+  }
   assert.equal(manifest.contributes?.iconThemes?.length, 1)
   assert.equal(manifest.contributes?.panels?.length, 1)
 
@@ -261,7 +269,7 @@ test('manifest and repository metadata match Orca 1.4.291+ plugin rules', () => 
   assert.deepEqual([threshold.minimum, threshold.maximum], [0, 3600])
 })
 
-test('all 4 app theme JSONs are distinct and satisfy size, tokens, hex, text and border contrast', () => {
+test('all 5 app theme JSONs are distinct and satisfy size, tokens, hex, text and border contrast', () => {
   const manifest = readJson('orca-plugin.json')
   const uiPairs = [
     ['--foreground', '--background'],
@@ -283,7 +291,6 @@ test('all 4 app theme JSONs are distinct and satisfy size, tokens, hex, text and
   ]
   const signatures = new Set()
   const backgroundKeys = new Set(['path', 'opacity', 'size', 'position', 'videoPath'])
-  const backgroundOpacities = new Map()
 
   for (const entry of manifest.contributes.themes) {
     const abs = path.join(ROOT, entry.path)
@@ -318,10 +325,10 @@ test('all 4 app theme JSONs are distinct and satisfy size, tokens, hex, text and
 
     for (const [edgeKey, bgKey] of nonTextPairs) {
       const ratio = contrastRatio(data.tokens[edgeKey], data.tokens[bgKey])
-      const edgeTarget = isHighContrast ? 4.5 : 3.0
+      const [min, max] = isHighContrast ? [4.5, 21] : edgeKey === '--input' ? [3.0, 21] : [1.15, 1.8]
       assert.ok(
-        ratio >= edgeTarget,
-        `${entry.path} non-text ${edgeKey} on ${bgKey} ratio ${ratio.toFixed(2)} < ${edgeTarget}`
+        ratio >= min && ratio <= max,
+        `${entry.path} non-text ${edgeKey} on ${bgKey} ratio ${ratio.toFixed(2)} outside ${min} to ${max}`
       )
     }
 
@@ -344,30 +351,22 @@ test('all 4 app theme JSONs are distinct and satisfy size, tokens, hex, text and
       assert.ok(backgroundKeys.has(key), `Disallowed background key ${key} in ${entry.path}`)
     }
 
-    const isDark = data.base === 'dark'
     assert.doesNotMatch(background.path, /^\/|\\|\.\./, `Unsafe background path in ${entry.path}`)
-    assert.equal(background.path, isDark ? 'editor/assets/main-night-wide.webp' : 'editor/assets/main-day-portrait.webp')
+    assert.equal(background.path, 'editor/assets/theme-bg-aurora-center.webp')
     const artwork = fs.realpathSync(path.join(ROOT, background.path))
     assert.ok(artwork.startsWith(fs.realpathSync(ROOT) + path.sep), `Background outside plugin root in ${entry.path}`)
-    parseImageByExtension(background.path, ['.webp', '.png', '.jpg'])
-
-    assert.ok(['cover', 'contain', 'tile'].includes(background.size))
-    assert.equal(background.size, isDark ? 'cover' : 'contain')
-    assert.ok(['center', 'top', 'bottom', 'left', 'right'].includes(background.position))
-    assert.equal(background.position, 'right')
+    assert.equal(background.size, 'cover')
+    assert.equal(background.position, 'center')
     assert.ok(Number.isFinite(background.opacity) && background.opacity > 0 && background.opacity <= 1,
       `Invalid background opacity in ${entry.path}`)
-    backgroundOpacities.set(entry.id, background.opacity)
+    if (isHighContrast) assert.ok(background.opacity < 1, 'High Contrast background must be subtler than the standard themes')
+    else assert.equal(background.opacity, 1, `Expected full background opacity in ${entry.path}`)
   }
 
-  assert.equal(signatures.size, 4, 'All 4 app themes must have distinct base/background/primary identities')
-  const highContrastOpacity = backgroundOpacities.get('snow-miku-high-contrast')
-  for (const id of ['snow-miku-dark', 'snow-miku-aurora']) {
-    assert.ok(highContrastOpacity < backgroundOpacities.get(id), `High Contrast background must be subtler than ${id}`)
-  }
+  assert.equal(signatures.size, 5, 'All 5 app themes must have distinct base/background/primary identities')
 })
 
-test('all 4 terminal theme JSONs satisfy size, keys, hex format, and ANSI contrast', () => {
+test('all 5 terminal theme JSONs satisfy size, keys, hex format, and ANSI contrast', () => {
   const manifest = readJson('orca-plugin.json')
   const termSignatures = new Set()
 
@@ -427,7 +426,7 @@ test('all 4 terminal theme JSONs satisfy size, keys, hex format, and ANSI contra
     )
   }
 
-  assert.equal(termSignatures.size, 4, 'All 4 terminal themes must have distinct palettes')
+  assert.equal(termSignatures.size, 5, 'All 5 terminal themes must have distinct palettes')
 })
 
 test('artwork files exist, match real image headers, and meet dimension/size limits', () => {
@@ -479,6 +478,7 @@ test('artwork files exist, match real image headers, and meet dimension/size lim
       checkImage(path.join(dir, 'assets', file), width, height, dir === 'panel' ? 250_000 : 350_000)
     }
   }
+  checkImage('editor/assets/theme-bg-aurora-center.webp', 1600, 1000, 350_000)
   for (const mode of ['day', 'night']) {
     assert.ok(!fs.existsSync(path.join(ROOT, 'panel/assets', `scene-${mode}.webp`)))
     const sidebar = fs.readFileSync(path.join(ROOT, 'panel/assets', `sidebar-${mode}.webp`))
@@ -4296,6 +4296,8 @@ testWorker('worker polls for delegated arrivals and departures and cancels polli
 
 test('README, docs, and plugin files follow formatting and attribution rules', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+  assert.ok(readme.includes('## Changes in v0.4.15'))
+  assert.ok(readme.includes('Settings -> Appearance -> Terminal -> Advanced -> Window -> Background opacity'))
   assert.ok(readme.includes('## Changes in v0.4.14'))
   assert.ok(readme.includes('## Changes in v0.4.13'))
   assert.ok(readme.includes('## Changes in v0.4.12'))

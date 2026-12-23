@@ -2,6 +2,16 @@
 
 Snow Miku shows active delegated CLI workers alongside Orca agents and dispatched workers in the right sidebar and the central Main Stage. Both views pair a live roster with Snow Princess Miku artwork and matching app and terminal palettes. Requires Orca `>= 1.4.291`.
 
+## Changes in v0.4.15
+
+The default Light theme (`snow-miku-light`) is now Deep Mist, a low-glare palette whose background has about 65.6% relative luminance. The new `snow-miku-soft-glacier` theme offers a brighter low-glare option at about 74.5%. Both have a matching terminal theme. Dark, Light, Soft Glacier and Aurora use softer structural and top borders, and High Contrast keeps its original strong borders.
+
+All five app themes share a new centered background, `editor/assets/theme-bg-aurora-center.webp`. This 1600x1000 AI-generated illustration shows Snow Princess Miku and the baby orca under a bright pastel aurora and is distributed under the Piapro Character License (PCL). High Contrast shows it at 55% opacity.
+
+To reveal the background, lower `Settings -> Appearance -> Terminal -> Advanced -> Window -> Background opacity`. We recommend `0.75` to `0.8`. Orca clamps the chat surface opacity to `max(value, 0.8)`, so a lower value affects only terminals.
+
+The bottom status bar now summarizes active Claude workflows, for example `wf 3/7 · 2 Active`, and its tooltip adds the workflow count and current phase. The summary stays visible in bot groups, where Orca restricts the right sidebar to `Home`.
+
 ## Changes in v0.4.14
 
 Added zero-network local Claude workflow tracking in the trusted worker (`worker/workflows.ts`), right sidebar, and Main Stage. The scanner reads local session workflow journals, script metadata, and tail-only agent logs under `~/.claude/projects/` without making network requests or executing workflow scripts.
@@ -133,19 +143,21 @@ Light app and terminal with the earlier day panel:
 
 ## Included Contributions
 
-### App Themes (4)
+### App Themes (5)
 
-Each theme bundles native `background` artwork that becomes visible when `Settings -> Terminal -> Window -> Background opacity` is below `1.0`.
+Each theme bundles the same native `background` artwork, `editor/assets/theme-bg-aurora-center.webp`, which becomes visible when `Settings -> Appearance -> Terminal -> Advanced -> Window -> Background opacity` is below `1.0`.
 
 - Snow Miku Dark (`snow-miku-dark`) pairs glacier sapphire surfaces (`#12283a`) with bright mint focus highlights (`#45e0d4`) and ice-white text.
-- Snow Miku Light (`snow-miku-light`): crisp frost sky surfaces (`#ebf5fa`, `#f4fafd`) paired with deep sea-ice navy text and teal accents
+- Snow Miku Light (`snow-miku-light`): low-glare Deep Mist surfaces (`#c7d6e0`, `#cfdce5`) paired with deep sea-ice navy text and teal accents
+- Snow Miku Soft Glacier (`snow-miku-soft-glacier`): brighter low-glare glacier surfaces (`#d5e2ea`, `#dce7ee`) with the same navy and teal pairing
 - Snow Miku Aurora (`snow-miku-aurora`) pairs midnight indigo surfaces (`#171f42`) with mint focus highlights (`#49e6da`) and a lavender sidebar accent (`#b6a8ff`).
 - Snow Miku High Contrast (`snow-miku-high-contrast`): deepened night canvas, distinct borders, and WCAG AAA primary text and syntax contrast
 
-### Terminal Themes (4)
+### Terminal Themes (5)
 
 - `Snow Miku Dark` (`terminal/snow-miku-dark.json`)
 - `Snow Miku Light` (`terminal/snow-miku-light.json`)
+- `Snow Miku Soft Glacier` (`terminal/snow-miku-soft-glacier.json`)
 - `Snow Miku Aurora` (`terminal/snow-miku-aurora.json`)
 - `Snow Miku High Contrast` (`terminal/snow-miku-high-contrast.json`)
 
@@ -174,7 +186,7 @@ Right-sidebar HTML panel (`whenHidden: "keep"`) with zero external network reque
 - Pauses animations and pending refresh timers on `visibilitychange` when `document.visibilityState === "hidden"` and respects `prefers-reduced-motion`
 - Persists panel preferences in `orca.storage` under `snow-miku-stage-prefs`
 
-The Status Bar item shows roster activity. Click it to focus a waiting agent or toggle the sidebar. Desktop notifications report new waiting or blocked states and completions that meet the configured minimum duration (30 seconds by default).
+The Status Bar item shows roster activity and a summary of active Claude workflows. Click it to focus a waiting agent or toggle the sidebar. Desktop notifications report new waiting or blocked states and completions that meet the configured minimum duration (30 seconds by default).
 
 In Settings, Snow Miku exposes Desktop Notifications, Completion Notification Threshold (seconds), Show Status Bar Item and Subtle Cursor Parallax. In the Command Palette, search for Snow Miku to find Focus Waiting Agent, Focus Waiting Agent or Toggle Sidebar, Toggle Snow and Cycle Scene. The last two update sidebar preferences. The commands have no global shortcuts. To change a Main Stage title, click the heading in its editable file.
 
@@ -191,9 +203,9 @@ Run `npm run typecheck` or `npm test` individually to investigate a failure. `np
 
 ## Artwork Notice
 
-The icon, cover, sidebar portraits, and Main Stage scenes use AI-generated illustrations of Hatsune Miku (初音ミク) and Snow Miku (雪ミク). These illustrations are an unofficial, non-commercial fan derivative work under the [Piapro Character License (PCL)](https://piapro.jp/license/pcl/summary).
+The icon, cover, app theme background, sidebar portraits, and Main Stage scenes use AI-generated illustrations of Hatsune Miku (初音ミク) and Snow Miku (雪ミク). These illustrations are an unofficial, non-commercial fan derivative work under the [Piapro Character License (PCL)](https://piapro.jp/license/pcl/summary).
 
-아이콘, 커버, 사이드바 초상화와 메인 스테이지 장면에는 하츠네 미쿠(初音ミク)와 스노우 미쿠(雪ミク)를 그린 AI 생성 그림을 사용합니다. 이 그림은 [피아프로 캐릭터 라이선스(PCL)](https://piapro.jp/license/pcl/summary)에 따라 제작한 비공식·비상업 팬 2차 창작물입니다.
+아이콘, 커버, 앱 테마 배경, 사이드바 초상화와 메인 스테이지 장면에는 하츠네 미쿠(初音ミク)와 스노우 미쿠(雪ミク)를 그린 AI 생성 그림을 사용합니다. 이 그림은 [피아프로 캐릭터 라이선스(PCL)](https://piapro.jp/license/pcl/summary)에 따라 제작한 비공식·비상업 팬 2차 창작물입니다.
 
 © Crypton Future Media, INC. www.piapro.net
 
@@ -211,6 +223,7 @@ Keep the bundled filenames, dimensions, and formats when replacing images. The c
 4. `panel/assets/sidebar-night.webp` and `panel/assets/sidebar-day.webp` are 640x1280 (1:2) full-body solo portraits, up to 250 KB each. Leave sky above the crown for the upper-edge blend and keep the hair, scepter and boots inside the frame.
 5. `editor/assets/main-night-wide.webp` is a 1600x1000 WebP. Keep the characters on the right so the HUD can occupy the upper left.
 6. `editor/assets/main-night-portrait.webp` and `editor/assets/main-day-portrait.webp` are 896x1200 WebP scenes, framed for a split view. Each of the three editor backdrops can be up to 350 KB.
+7. `editor/assets/theme-bg-aurora-center.webp` is the 1600x1000 WebP background for all five app themes, up to 350 KB. Keep the characters near the center because Orca crops the edges to cover the window.
 
 After replacing any image, run these checks to confirm dimensions, file sizes, and manifest integrity.
 

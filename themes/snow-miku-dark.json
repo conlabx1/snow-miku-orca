@@ -17,12 +17,12 @@
     "--muted-foreground": "#b4d7ea",
     "--accent": "#224c68",
     "--accent-foreground": "#d6fffb",
-    "--border": "#5690b0",
+    "--border": "#203c52",
     "--input": "#62a0c2",
     "--ring": "#45e0d4",
     "--sidebar": "#0d2030",
     "--sidebar-foreground": "#dff4ff",
-    "--sidebar-border": "#4d85a6",
+    "--sidebar-border": "#1a3347",
     "--sidebar-primary": "#45e0d4",
     "--sidebar-primary-foreground": "#071c26",
     "--sidebar-accent": "#214b66",
@@ -257,9 +257,9 @@
     }
   ],
   "background": {
-    "path": "editor/assets/main-night-wide.webp",
-    "opacity": 0.9,
+    "path": "editor/assets/theme-bg-aurora-center.webp",
+    "opacity": 1,
     "size": "cover",
-    "position": "right"
+    "position": "center"
   }
 }

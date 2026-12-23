@@ -2,6 +2,7 @@ import { mock } from 'node:test'
 import { assert, hostError, mockHost, mountWorker, test as registerTest } from 'orca/testing'
 import * as main from './index'
 import type { DelegatedWorker } from './delegated.ts'
+import type { WorkflowSummary } from './workflows.ts'
 
 type Snapshot = Awaited<ReturnType<typeof main.buildRosterSnapshot>>
 type Worker = Awaited<ReturnType<typeof mountWorker>>
@@ -601,6 +602,101 @@ test('status bar follows panel reads, event refreshes and settings without dupli
     await snapshot(worker)
     assert.equal(statuses().length, 4)
     assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+function workflow(workflowId: string, overrides: Partial<WorkflowSummary> = {}): WorkflowSummary {
+  return {
+    workflowId, name: null, description: null, status: 'running', currentPhase: 'Build', phases: [],
+    startedAgents: 3, completedAgents: 1, runningAgents: 2, lastActivityAt: Date.now(), lastTool: null, agents: [],
+    ...overrides
+  }
+}
+
+function claudeAgent(terminalId: string, state = 'working', stateStartedAt = 1) {
+  return { ...agent(terminalId, state, stateStartedAt), agent: 'claude' }
+}
+
+test('status bar summarizes active workflows beside working, waiting, finished and idle agents', async () => {
+  const here = demoWorkspace + '/here'
+  const host = rosterHost({ results: {
+    'agents.list': { agents: [claudeAgent('Icons', 'working', 2), claudeAgent('Docs')] }
+  } })
+  let workflows = [workflow('wf_a'), workflow('wf_b', { startedAgents: 4, completedAgents: 2, currentPhase: 'Review' })]
+  main.setWorkflowScanner(() => new Map([[here, workflows]]))
+  const worker = await mountWorker(main, { host })
+  const status = async () => {
+    await snapshot(worker)
+    const updates = host.callsOf('statusBar.update') as { tone: string; text: string; tooltip: string }[]
+    const { tone, text, tooltip } = updates[updates.length - 1]
+    return [tone, text, tooltip]
+  }
+  try {
+    assert.deepEqual(await status(), [
+      'accent', 'wf 3/7 · 2 Active', 'Snow Miku: 0 waiting, 2 working, 2 workflows (wf 3/7, Build)'
+    ])
+    main.setDelegatedScanner(() => [delegated(51, here)])
+    assert.deepEqual(await status(), [
+      'accent', 'wf 3/7 · 1W · 3 Active',
+      'Snow Miku: 0 waiting, 3 working (1 worker, 1 delegated), 2 workflows (wf 3/7, Build)'
+    ])
+
+    workflows = [workflow('wf_a')]
+    host.respond('agents.list', { agents: [claudeAgent('Icons', 'blocked')] })
+    assert.deepEqual(await status(), [
+      'warning', '1 Wait · 1W · wf 1/3',
+      'Snow Miku: 1 waiting, 1 working (1 worker, 1 delegated), 1 workflow (wf 1/3, Build)'
+    ])
+    main.setDelegatedScanner(() => [])
+    host.respond('agents.list', { agents: [claudeAgent('Icons', 'waiting')] })
+    assert.deepEqual(await status(), [
+      'warning', '1 Wait · wf 1/3', 'Snow Miku: 1 waiting, 0 working, 1 workflow (wf 1/3, Build)'
+    ])
+
+    host.respond('agents.list', { agents: [claudeAgent('Icons', 'done')] })
+    assert.deepEqual(await status(), [
+      'accent', 'wf 1/3 · Active', 'Snow Miku: 0 waiting, 0 working, 1 workflow (wf 1/3, Build)'
+    ])
+    workflows = [workflow('wf_a', {
+      status: 'launched', startedAgents: 0, completedAgents: 0, runningAgents: 0, currentPhase: null
+    })]
+    assert.deepEqual(await status(), [
+      'accent', 'wf 1 · Active', 'Snow Miku: 0 waiting, 0 working, 1 workflow (wf 1)'
+    ])
+    workflows = [workflow('wf_a', { status: 'completed', completedAgents: 3, runningAgents: 0 })]
+    assert.deepEqual(await status(), ['neutral', 'Idle', 'Snow Miku: 0 waiting, 0 working'])
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('status bar cleans the workflow phase and keeps text and tooltip within 64 and 256 characters', async () => {
+  const huge = 1e20
+  const label = `wf ${huge}/${huge}`
+  const host = rosterHost({ results: { 'agents.list': { agents: [claudeAgent('Icons')] } } })
+  main.setWorkflowScanner(() => new Map([[demoWorkspace + '/here', [workflow('wf_a')]]]))
+  const worker = await mountWorker(main, { host })
+  try {
+    const { items: [item], counts } = await snapshot(worker)
+    const content = (state: typeof item.state, currentPhase: string) => main.statusBarContent({
+      items: [{ ...item, state, workflow: workflow('wf_a', { startedAgents: huge, completedAgents: huge, currentPhase }) }],
+      counts: { ...counts, allWorkers: huge }
+    })
+    const waiting = content('waiting', 'Re\u0000view\n\u202Eplan ' + 'x'.repeat(300))
+    assert.equal(waiting.text, `1 Wait · ${label}`)
+    assert.equal(waiting.tooltip,
+      `Snow Miku: 1 waiting, 0 working (${huge} workers), 1 workflow (${label}, Review plan ${'x'.repeat(52)})`)
+    const working = content('working', 'x'.repeat(63) + '\u{1F427}')
+    assert.equal(working.text, label)
+    assert.ok(working.tooltip.endsWith(`, ${'x'.repeat(63)})`), working.tooltip)
+    for (const { text, tooltip } of [waiting, working]) assert.ok(text.length <= 64 && tooltip.length <= 256)
+
+    assert.equal(main.capStatusText('x'.repeat(256), 256), 'x'.repeat(256))
+    assert.equal(main.capStatusText('word '.repeat(60), 256), 'word '.repeat(51).trim())
+    assert.equal(main.capStatusText('x'.repeat(255) + '\u{1F427}y', 256), 'x'.repeat(255))
   } finally {
     await worker.deactivate()
   }

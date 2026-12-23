@@ -257,9 +257,9 @@
     }
   ],
   "background": {
-    "path": "editor/assets/main-night-wide.webp",
+    "path": "editor/assets/theme-bg-aurora-center.webp",
     "opacity": 0.55,
     "size": "cover",
-    "position": "right"
+    "position": "center"
   }
 }

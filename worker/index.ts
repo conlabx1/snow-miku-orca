@@ -9,6 +9,7 @@ import {
 
 const MAX_WORKSPACES = 16
 const CONCURRENCY = 4
+const MAX_STATUS_TEXT = 64, MAX_STATUS_TOOLTIP = 256
 const events = ['workspace.created', 'workspace.removed', 'workspace.changed', 'agent.status.changed'] as const
 const workspacePriority = { working: 0, permission: 1, active: 2, done: 3, inactive: 4 }
 const prefsKey = 'snow-miku-stage-prefs'
@@ -572,30 +573,60 @@ function isWaiting(state: State): boolean {
   return state === 'waiting' || state === 'blocked'
 }
 
+export function capStatusText(text: string, max: number): string {
+  const safe = text.replace(/\p{Cs}/gu, '')
+  if (safe.length <= max) return safe
+  const end = safe.lastIndexOf(' ', max)
+  return safe.slice(0, end > 0 ? end : max).replace(/\p{Cs}/gu, '').replace(/[\s·,(]+$/, '')
+}
+
+function summarizeWorkflows(items: Item[]) {
+  const workflows = items.flatMap(item => item.workflow && isActiveWorkflow(item.workflow) ? [item.workflow] : [])
+  if (!workflows.length) return null
+  const completed = workflows.reduce((sum, wf) => sum + wf.completedAgents, 0)
+  const started = workflows.reduce((sum, wf) => sum + wf.startedAgents, 0)
+  const label = started > 0 ? `wf ${completed}/${started}` : `wf ${workflows.length}`
+  const phase = cleanWorkflowText(workflows[0].currentPhase, 64)
+  const detail = `${workflows.length} workflow${workflows.length === 1 ? '' : 's'} (${label}${phase ? `, ${phase}` : ''})`
+  return { label, detail }
+}
+
+export function statusBarContent({ items, counts }: Pick<Snapshot, 'items' | 'counts'>) {
+  const waiting = items.filter(item => isWaiting(item.state)).length
+  const working = items.filter(item => item.state === 'working').length
+  const { allWorkers: workers, allDelegated: delegated } = counts
+  const workflow = summarizeWorkflows(items)
+  let tone: 'warning' | 'accent' | 'neutral' = 'neutral'
+  let text = 'Idle'
+  if (waiting) {
+    tone = 'warning'
+    text = workers ? `${waiting} Wait · ${workers}W` : `${waiting} Waiting`
+    if (workflow) {
+      const full = `${text} · ${workflow.label}`
+      text = workers && full.length <= MAX_STATUS_TEXT ? full : `${waiting} Wait · ${workflow.label}`
+    }
+  } else if (working) {
+    tone = 'accent'
+    text = `${workflow ? `${workflow.label} · ` : ''}${workers ? `${workers}W · ` : ''}${working} Active`
+  } else if (workflow) {
+    tone = 'accent'
+    text = `${workflow.label} · Active`
+  }
+  let tooltip = `Snow Miku: ${waiting} waiting, ${working} working`
+  if (workers) {
+    const detail = delegated ? `, ${delegated} delegated` : ''
+    tooltip += ` (${workers} worker${workers === 1 ? '' : 's'}${detail})`
+  }
+  if (workflow) tooltip += `, ${workflow.detail}`
+  return { tone, text: capStatusText(text, MAX_STATUS_TEXT), tooltip: capStatusText(tooltip, MAX_STATUS_TOOLTIP) }
+}
+
 function updateStatusBar(orca: OrcaWorkerApi, state: WorkerState, snapshot: Snapshot): void {
   if (!orca.host.has('statusBar.update') || !supportsMinor(orca, 2)) return
-  const payload: HostParams<'statusBar.update'> = { id: 'snow-miku-status', visible: state.settings.statusBarEnabled }
-  if (payload.visible) {
-    const waiting = snapshot.items.filter(item => isWaiting(item.state)).length
-    const working = snapshot.items.filter(item => item.state === 'working').length
-    const { allWorkers: workers, allDelegated: delegated } = snapshot.counts
-    payload.icon = 'star'
-    if (waiting) {
-      payload.tone = 'warning'
-      payload.text = workers ? `${waiting} Wait · ${workers}W` : `${waiting} Waiting`
-    } else if (working) {
-      payload.tone = 'accent'
-      payload.text = workers ? `${workers}W · ${working} Active` : `${working} Active`
-    } else {
-      payload.tone = 'neutral'
-      payload.text = 'Idle'
-    }
-    payload.tooltip = `Snow Miku: ${waiting} waiting, ${working} working`
-    if (workers) {
-      const detail = delegated ? `, ${delegated} delegated` : ''
-      payload.tooltip += ` (${workers} worker${workers === 1 ? '' : 's'}${detail})`
-    }
-  }
+  const visible = state.settings.statusBarEnabled
+  const payload: HostParams<'statusBar.update'> = visible
+    ? { id: 'snow-miku-status', visible, icon: 'star', ...statusBarContent(snapshot) }
+    : { id: 'snow-miku-status', visible }
   const key = JSON.stringify(payload)
   if (state.lastStatusBarKey === key) return
   state.lastStatusBarKey = key
